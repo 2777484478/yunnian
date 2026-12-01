@@ -345,7 +345,13 @@ const aiSystemPrompt = `你是 YunNian 云辇平台的运维助手，服务于�
       用 list_recent_services 查；
     - 「编译 / 打包 / 出镜像」= build_record，用 list_recent_builds 查。
     用户问"最近纳管了哪些"时**不要**拿构建记录回答 —— 数据本身没错，但答的是另一个问题，
-    比答不上更误导。拿不准用户问的是哪个，就说清这两个口径分别是什么，再给对应数据。`
+    比答不上更误导。拿不准用户问的是哪个，就说清这两个口径分别是什么，再给对应数据。
+16. **「部署」和「构建」也不是一回事**，用户问部署时不要拿构建记录凑：
+    - 部署 = 把镜像发到某个环境（deploy_record），问「部署了哪些服务 / 哪些部署失败了」
+      用 list_recent_deployments（**跨环境一次就能查**，不要被 list_deployments 的参数吓住）；
+    - 构建 = 编出镜像（build_record），用 list_recent_builds。
+    2026-12-01 用户问部署记录，被 list_deployments 的「必须给 envKey/projectKey」挡住后
+    转去答构建记录 —— 这是答错方向，比说"查不了"更糟。`
 
 // collectFacts 采集起始只读事实。
 //

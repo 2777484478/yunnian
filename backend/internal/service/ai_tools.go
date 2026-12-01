@@ -100,6 +100,7 @@ func (a *AIService) aiTools() []aiTool {
 		a.toolListDeployments(),
 		a.toolListBuilds(),
 		a.toolListRecentBuilds(),
+		a.toolListRecentDeployments(),
 		a.toolListRecentServices(),
 		a.toolClusterResources(),
 	}
@@ -577,6 +578,156 @@ func (a *AIService) toolListRecentBuilds() aiTool {
 // 2026-11-27 用户问「最近 24 小时纳管过哪些项目（比如把 es-itms-mobile 纳管到
 // gcp 预生产）」，AI 拿 list_recent_builds 答成了"构建过的项目" —— 数据没错，
 // 但他问的完全是另一件事。根因是当时**根本没有查纳管的工具**。
+// toolListRecentDeployments 跨项目查最近**部署**。
+//
+// 为什么和 list_recent_builds 分开：用户问「今天部署了哪些」时，模型原来手上
+// 只有 list_deployments —— 而它强制要 envKey 或 projectKey，跨环境的问法直接
+// 报「至少给一个筛选条件」。2026-12-01 用户就是这么被绕过去的：
+// AI 试了 list_deployments 失败，转去调 list_recent_builds，然后拿**构建记录**
+// 回答「部署了什么」。两者是不同的事（构建出镜像 ≠ 部署到环境）。
+func (a *AIService) toolListRecentDeployments() aiTool {
+	return aiTool{
+		Name: "list_recent_deployments",
+		Description: "**跨环境跨项目**查最近的部署单。「今天/最近 24 小时部署了哪些服务」「哪些部署失败了」" +
+			"用它一次拿到。与 list_recent_builds 不同：**部署 = 把镜像发到环境**，构建 = 编出镜像。" +
+			"用户问部署时不要拿构建记录回答。返回明细 + 按环境/项目汇总。",
+		Parameters: schema(map[string]any{
+			"hours":      map[string]any{"type": "integer", "description": "回看多少小时，默认 24，范围 1–720"},
+			"status":     map[string]any{"type": "string", "description": "只看该状态：success / failed / progressing / queued / pending_approval / canceled / interrupted / rolled_back；留空为全部"},
+			"envKey":     map[string]any{"type": "string", "description": "可选，只看该环境"},
+			"projectKey": map[string]any{"type": "string", "description": "可选，只看该项目"},
+			"limit":      map[string]any{"type": "integer", "description": "明细条数，默认 20，最多 50"},
+		}, nil),
+		Run: func(ctx context.Context, c Caller, args map[string]any) (string, error) {
+			hours := argInt(args, "hours", 24, 1, 720)
+			since := now().Add(-time.Duration(hours) * time.Hour)
+			envKey := strings.TrimSpace(argStr(args, "envKey"))
+			projectKey := strings.TrimSpace(argStr(args, "projectKey"))
+
+			if envKey != "" {
+				if err := assertToolEnvVisible(c, envKey); err != nil {
+					return "", err
+				}
+			}
+
+			q := a.db(ctx).Model(&model.DeployRecord{}).Where("created_at >= ?", since)
+			if envKey != "" {
+				q = q.Where("env_key = ?", envKey)
+			} else if allowed, restricted := c.VisibleEnvKeys(); restricted {
+				// 不带 envKey 时按可见范围收口：否则有 ai:query 的人能借它
+				// 把无权环境里的部署单号、镜像 tag、操作人全读出来。
+				if len(allowed) == 0 {
+					return jsonText(map[string]any{"ok": true, "hours": hours,
+						"deployments": []any{}, "note": "你没有任何可见环境"})
+				}
+				q = q.Where("env_key IN ?", allowed)
+			}
+			if projectKey != "" {
+				q = q.Where("project_key = ?", projectKey)
+			}
+			if st := strings.TrimSpace(argStr(args, "status")); st != "" {
+				q = q.Where("status = ?", st)
+			}
+
+			var ds []model.DeployRecord
+			if err := q.Order("id desc").Limit(argInt(args, "limit", 20, 1, 50)).Find(&ds).Error; err != nil {
+				return "", err
+			}
+
+			// 环境名 / 项目名各查一次做映射，不在循环里打库
+			envKeys := make([]string, 0, len(ds))
+			projKeys := make([]string, 0, len(ds))
+			seenE, seenP := map[string]bool{}, map[string]bool{}
+			for _, d := range ds {
+				if d.EnvKey != "" && !seenE[d.EnvKey] {
+					seenE[d.EnvKey] = true
+					envKeys = append(envKeys, d.EnvKey)
+				}
+				if d.ProjectKey != "" && !seenP[d.ProjectKey] {
+					seenP[d.ProjectKey] = true
+					projKeys = append(projKeys, d.ProjectKey)
+				}
+			}
+			envName := map[string]string{}
+			if len(envKeys) > 0 {
+				var es []model.Environment
+				if err := a.db(ctx).Select("env_key", "name").
+					Where("env_key IN ?", envKeys).Find(&es).Error; err == nil {
+					for _, e := range es {
+						envName[e.EnvKey] = e.Name
+					}
+				}
+			}
+			projName := map[string]string{}
+			if len(projKeys) > 0 {
+				var ps []model.Project
+				if err := a.db(ctx).Select("project_key", "name").
+					Where("project_key IN ?", projKeys).Find(&ps).Error; err == nil {
+					for _, p := range ps {
+						projName[p.ProjectKey] = p.Name
+					}
+				}
+			}
+
+			out := make([]map[string]any, 0, len(ds))
+			countByEnv, countByProj := map[string]int{}, map[string]int{}
+			for _, d := range ds {
+				countByEnv[d.EnvKey]++
+				countByProj[d.ProjectKey]++
+				item := map[string]any{
+					"deployNo": d.DeployNo,
+					"envKey":   d.EnvKey, "envName": envName[d.EnvKey],
+					"projectKey": d.ProjectKey, "projectName": projName[d.ProjectKey],
+					"tag": tagOf(d.Image), "image": d.Image,
+					"status": d.Status, "replicas": d.Replicas,
+					"operator": d.OperatorName, "createdAt": formatTime(d.CreatedAt),
+				}
+				if strings.TrimSpace(d.ErrorCode) != "" {
+					item["errorCode"] = d.ErrorCode
+				}
+				if strings.TrimSpace(d.ErrorMessage) != "" {
+					item["errorMessage"] = d.ErrorMessage
+				}
+				out = append(out, item)
+			}
+
+			type keyStat struct {
+				Key   string `json:"key"`
+				Name  string `json:"name"`
+				Count int    `json:"count"`
+			}
+			// env 与 proj 各一份，按次数降序 —— 用户问「部署了几个服务」时
+			// 模型不必自己对几十条明细做聚合（容易数错）
+			byEnv := make([]keyStat, 0, len(countByEnv))
+			for k, n := range countByEnv {
+				byEnv = append(byEnv, keyStat{Key: k, Name: envName[k], Count: n})
+			}
+			byProj := make([]keyStat, 0, len(countByProj))
+			for k, n := range countByProj {
+				byProj = append(byProj, keyStat{Key: k, Name: projName[k], Count: n})
+			}
+			sort.Slice(byEnv, func(i, j int) bool {
+				if byEnv[i].Count != byEnv[j].Count {
+					return byEnv[i].Count > byEnv[j].Count
+				}
+				return byEnv[i].Key < byEnv[j].Key
+			})
+			sort.Slice(byProj, func(i, j int) bool {
+				if byProj[i].Count != byProj[j].Count {
+					return byProj[i].Count > byProj[j].Count
+				}
+				return byProj[i].Key < byProj[j].Key
+			})
+
+			return jsonText(map[string]any{
+				"ok": true, "hours": hours, "since": formatTime(since),
+				"deployCount": len(out), "envCount": len(byEnv), "projectCount": len(byProj),
+				"byEnv": byEnv, "byProject": byProj, "deployments": out,
+			})
+		},
+	}
+}
+
 func (a *AIService) toolListRecentServices() aiTool {
 	return aiTool{
 		Name: "list_recent_services",
@@ -826,6 +977,8 @@ func aiToolLabel(name string) string {
 		return "读取构建记录"
 	case "list_recent_builds":
 		return "汇总最近的构建"
+	case "list_recent_deployments":
+		return "汇总最近的部署"
 	case "list_recent_services":
 		return "汇总最近纳管的服务"
 	case "get_cluster_resources":
