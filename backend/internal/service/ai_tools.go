@@ -496,12 +496,17 @@ func (a *AIService) toolListRecentBuilds() aiTool {
 			hours := argInt(args, "hours", 24, 1, 168)
 			since := now().Add(-time.Duration(hours) * time.Hour)
 
-			q := a.db(ctx).Model(&model.BuildRecord{}).Where("created_at >= ?", since)
-			if st := strings.TrimSpace(argStr(args, "status")); st != "" {
-				q = q.Where("status = ?", st)
+			st := strings.TrimSpace(argStr(args, "status"))
+			// 条件建两次：明细要 limit，汇总要**全量**（同 list_recent_deployments 的理由）
+			build := func() *gorm.DB {
+				q := a.db(ctx).Model(&model.BuildRecord{}).Where("created_at >= ?", since)
+				if st != "" {
+					q = q.Where("status = ?", st)
+				}
+				return q
 			}
 			var bs []model.BuildRecord
-			if err := q.Order("id desc").Limit(argInt(args, "limit", 20, 1, 50)).Find(&bs).Error; err != nil {
+			if err := build().Order("id desc").Limit(argInt(args, "limit", 20, 1, 50)).Find(&bs).Error; err != nil {
 				return "", err
 			}
 
@@ -525,10 +530,14 @@ func (a *AIService) toolListRecentBuilds() aiTool {
 				}
 			}
 
+			var projRows []struct {
+				K string
+				N int
+			}
+			_ = build().Select("project_key AS k, count(*) AS n").Group("project_key").Scan(&projRows).Error
+
 			out := make([]map[string]any, 0, len(bs))
-			countBy := map[string]int{}
 			for _, b := range bs {
-				countBy[b.ProjectKey]++
 				item := map[string]any{
 					"projectKey": b.ProjectKey, "projectName": nameOf[b.ProjectKey],
 					"buildNo": b.BuildNo, "branch": b.Branch, "commit": shortCommit(b.CommitID),
@@ -549,9 +558,11 @@ func (a *AIService) toolListRecentBuilds() aiTool {
 				ProjectName string `json:"projectName"`
 				Count       int    `json:"count"`
 			}
-			stats := make([]projStat, 0, len(countBy))
-			for k, n := range countBy {
-				stats = append(stats, projStat{ProjectKey: k, ProjectName: nameOf[k], Count: n})
+			stats := make([]projStat, 0, len(projRows))
+			total := 0
+			for _, r := range projRows {
+				stats = append(stats, projStat{ProjectKey: r.K, ProjectName: nameOf[r.K], Count: r.N})
+				total += r.N
 			}
 			sort.Slice(stats, func(i, j int) bool {
 				if stats[i].Count != stats[j].Count {
@@ -562,7 +573,8 @@ func (a *AIService) toolListRecentBuilds() aiTool {
 
 			return jsonText(map[string]any{
 				"ok": true, "hours": hours, "since": formatTime(since),
-				"buildCount": len(out), "projectCount": len(stats),
+				// totalCount 全量、items 本次明细：用户问"多少个"时用 totalCount
+				"totalCount": total, "items": len(out), "projectCount": len(stats),
 				"byProject": stats, "builds": out,
 			})
 		},
@@ -610,27 +622,40 @@ func (a *AIService) toolListRecentDeployments() aiTool {
 				}
 			}
 
-			q := a.db(ctx).Model(&model.DeployRecord{}).Where("created_at >= ?", since)
-			if envKey != "" {
-				q = q.Where("env_key = ?", envKey)
-			} else if allowed, restricted := c.VisibleEnvKeys(); restricted {
-				// 不带 envKey 时按可见范围收口：否则有 ai:query 的人能借它
-				// 把无权环境里的部署单号、镜像 tag、操作人全读出来。
-				if len(allowed) == 0 {
-					return jsonText(map[string]any{"ok": true, "hours": hours,
-						"deployments": []any{}, "note": "你没有任何可见环境"})
+			st := strings.TrimSpace(argStr(args, "status"))
+			// 条件建两次：明细要 limit，汇总要**全量**。
+			//
+			// 之前汇总是在 limit 之后的数据上算的 —— 近 24 小时实际 23 条，
+			// limit 默认 20，于是 answered「部署了 20 个」。用户问的就是"多少个"，
+			// 这个数不该被分页截断。
+			build := func() *gorm.DB {
+				q := a.db(ctx).Model(&model.DeployRecord{}).Where("created_at >= ?", since)
+				if envKey != "" {
+					q = q.Where("env_key = ?", envKey)
 				}
-				q = q.Where("env_key IN ?", allowed)
+				if projectKey != "" {
+					q = q.Where("project_key = ?", projectKey)
+				}
+				if st != "" {
+					q = q.Where("status = ?", st)
+				}
+				return q
 			}
-			if projectKey != "" {
-				q = q.Where("project_key = ?", projectKey)
-			}
-			if st := strings.TrimSpace(argStr(args, "status")); st != "" {
-				q = q.Where("status = ?", st)
+			if envKey == "" {
+				if allowed, restricted := c.VisibleEnvKeys(); restricted {
+					if len(allowed) == 0 {
+						return jsonText(map[string]any{"ok": true, "hours": hours,
+							"deployments": []any{}, "note": "你没有任何可见环境"})
+					}
+					// 可见性收口必须进 build()，**汇总与明细都得带上** ——
+					// 否则汇总会把无权环境的条数算进去。
+					inner := build
+					build = func() *gorm.DB { return inner().Where("env_key IN ?", allowed) }
+				}
 			}
 
 			var ds []model.DeployRecord
-			if err := q.Order("id desc").Limit(argInt(args, "limit", 20, 1, 50)).Find(&ds).Error; err != nil {
+			if err := build().Order("id desc").Limit(argInt(args, "limit", 20, 1, 50)).Find(&ds).Error; err != nil {
 				return "", err
 			}
 
@@ -669,11 +694,15 @@ func (a *AIService) toolListRecentDeployments() aiTool {
 				}
 			}
 
+			var envRows, projRows []struct {
+				K string
+				N int
+			}
+			_ = build().Select("env_key AS k, count(*) AS n").Group("env_key").Scan(&envRows).Error
+			_ = build().Select("project_key AS k, count(*) AS n").Group("project_key").Scan(&projRows)
+
 			out := make([]map[string]any, 0, len(ds))
-			countByEnv, countByProj := map[string]int{}, map[string]int{}
 			for _, d := range ds {
-				countByEnv[d.EnvKey]++
-				countByProj[d.ProjectKey]++
 				item := map[string]any{
 					"deployNo": d.DeployNo,
 					"envKey":   d.EnvKey, "envName": envName[d.EnvKey],
@@ -698,13 +727,17 @@ func (a *AIService) toolListRecentDeployments() aiTool {
 			}
 			// env 与 proj 各一份，按次数降序 —— 用户问「部署了几个服务」时
 			// 模型不必自己对几十条明细做聚合（容易数错）
-			byEnv := make([]keyStat, 0, len(countByEnv))
-			for k, n := range countByEnv {
-				byEnv = append(byEnv, keyStat{Key: k, Name: envName[k], Count: n})
+			byEnv := make([]keyStat, 0, len(envRows))
+			for _, r := range envRows {
+				byEnv = append(byEnv, keyStat{Key: r.K, Name: envName[r.K], Count: r.N})
 			}
-			byProj := make([]keyStat, 0, len(countByProj))
-			for k, n := range countByProj {
-				byProj = append(byProj, keyStat{Key: k, Name: projName[k], Count: n})
+			byProj := make([]keyStat, 0, len(projRows))
+			for _, r := range projRows {
+				byProj = append(byProj, keyStat{Key: r.K, Name: projName[r.K], Count: r.N})
+			}
+			total := 0
+			for _, r := range envRows {
+				total += r.N
 			}
 			sort.Slice(byEnv, func(i, j int) bool {
 				if byEnv[i].Count != byEnv[j].Count {
@@ -721,7 +754,9 @@ func (a *AIService) toolListRecentDeployments() aiTool {
 
 			return jsonText(map[string]any{
 				"ok": true, "hours": hours, "since": formatTime(since),
-				"deployCount": len(out), "envCount": len(byEnv), "projectCount": len(byProj),
+				// totalCount 是**全量**（不受 limit 截断）；items 才是这次返回的明细条数
+				"totalCount": total, "items": len(out),
+				"envCount": len(byEnv), "projectCount": len(byProj),
 				"byEnv": byEnv, "byProject": byProj, "deployments": out,
 			})
 		},
