@@ -310,7 +310,12 @@
   /* 与 .yn-topo-node__disc 同高：第一行的圆心落在 88px 处。
      箭头容器也用这个高度，靠 justify-content:center 自动对齐中线 ——
      不需要写死像素，disc 改尺寸时这里跟着改一处即可。 */
-  --topo-disc-h: 176px;
+  /* 箭头（TopoLink）的高度，内部 track 靠居中决定落在哪一行。
+     原值是 176（旧圆形节点的直径）。换成三段式节点后，
+     卡片(≈95) + 立方体(≈72) + 圆台半高(≈29) ≈ 196，
+     但圆台中心还要算上卡片到立方体的间距 —— 实测 376 落在圆台中心，
+     和"箭头指向**盘面**"的语义一致。改节点尺寸时这里要跟着量一次。 */
+  --topo-disc-h: 436px;
   display: flex;
   /* 顶部对齐（不是 center）：每列的第一个环境因此落在同一条水平主线上，
      第二、第三个环境往下挂。用 center 会让单环境列被推进中间，
@@ -624,8 +629,9 @@
      和第一行圆圈差半格。 */
   position: relative;
   flex: none;
-  width: 92px;
-  height: var(--topo-disc-h, 176px);
+  /* 列间距实测约 52px：再宽就会压到隔壁卡片上 */
+  width: 56px;
+  height: var(--topo-disc-h, 376px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -941,4 +947,345 @@
 
 .yn-topo__bar .yn-topo__batch-btn.ant-btn-primary:active {
   filter: brightness(0.96);
+}
+
+/* ===========================================================================
+   等距 3D 版节点（2026-12-08）
+
+   视觉参考 release-topology 原型：浮空圆台 + 立体立方体 + 上方信息卡。
+   这里是**追加覆盖**：旧的 `.yn-topo-node__disc / __svg / __arc` 等规则仍留在
+   上方文件中，但新组件不再渲染那些元素，属于死样式（保留是为了万一要回退）。
+
+   尺寸上的一个巧合：卡片(≈80) + 立方体(≈66) + 圆台半高(29) ≈ 175，
+   和原来的 `--topo-disc-h: 176px` 几乎相等 —— 所以连线的垂直对齐不用改。
+   =========================================================================== */
+
+.yn-topo-node {
+  width: 216px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  padding-bottom: 16px;
+  animation: yn-node-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ---------------------------------------------------------------- 信息卡 */
+.yn-card {
+  position: relative;
+  z-index: 3;
+  width: 216px;
+  padding: 9px 12px 10px;
+  margin-bottom: -4px;
+  background: #ffffff;
+  border: 1px solid #eaf1fb;
+  border-radius: 12px;
+  box-shadow:
+    0 1px 2px rgba(16, 24, 40, 0.04),
+    0 12px 26px -16px rgba(37, 99, 235, 0.24);
+  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.25, 1), box-shadow 0.3s,
+    border-color 0.3s;
+}
+
+.yn-card::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 9px;
+  height: 9px;
+  transform: translateX(-50%) rotate(45deg);
+  background: #ffffff;
+  border-right: 1px solid #eaf1fb;
+  border-bottom: 1px solid #eaf1fb;
+}
+
+.yn-topo-node:hover .yn-card {
+  transform: translateY(-3px);
+  box-shadow:
+    0 2px 4px rgba(16, 24, 40, 0.05),
+    0 20px 34px -18px rgba(37, 99, 235, 0.32);
+  border-color: #d9e8fb;
+}
+
+.yn-topo-node.is-active .yn-card {
+  border-color: #a9cdf8;
+  box-shadow:
+    0 2px 4px rgba(16, 24, 40, 0.05),
+    0 18px 32px -18px rgba(37, 99, 235, 0.38);
+}
+
+.yn-card__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.yn-card__cluster {
+  font-family: var(--yn-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  color: #93a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 124px;
+}
+
+.yn-card__badge {
+  margin-left: auto;
+  flex: none;
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.yn-card__badge.is-on {
+  color: #2563eb;
+  background: #eaf3ff;
+  border: 1px solid #d7e8fe;
+}
+
+.yn-card__badge.is-off {
+  color: #8b96a6;
+  background: #f5f7fa;
+  border: 1px solid #eceff4;
+}
+
+.yn-card__name {
+  margin-top: 3px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #0f172a;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yn-card__ver {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 1px;
+}
+
+.yn-card__ver b {
+  font-family: var(--yn-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 19px;
+  font-weight: 500;
+  color: #2563eb;
+  letter-spacing: -0.4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.yn-card__ver span {
+  font-family: var(--yn-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  color: #a6b4c6;
+}
+
+.yn-card__ver em {
+  font-style: normal;
+  font-size: 12px;
+  color: #b0b8c4;
+}
+
+.yn-card__st {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed #edf3fa;
+  font-size: 10.5px;
+  color: #61748a;
+  white-space: nowrap;
+}
+
+.yn-card__st i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.yn-card__st em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 9.5px;
+  color: #a3b1c2;
+}
+
+.yn-card__bar {
+  margin-top: 6px;
+  height: 3px;
+  border-radius: 2px;
+  background: #eef3fa;
+  overflow: hidden;
+}
+
+.yn-card__bar span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.4s ease;
+}
+
+/* ---------------------------------------------------------------- 立方体 */
+.yn-cube {
+  position: relative;
+  z-index: 2;
+  height: 84px;
+  /* 上负 margin：viewBox 顶部还有 12 个单位空白（原型留白），
+     不抵掉的话卡片下沿到立方体之间会空出一大截，看着像断开的两块。
+     下负 margin：让立方体底部真正**插进**圆台，而不是悬在上面。 */
+  margin: 8px 0 -24px;
+  filter: drop-shadow(0 10px 12px rgba(37, 99, 235, 0.18));
+  transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.25, 1), filter 0.35s;
+}
+
+.yn-cube svg {
+  height: 100%;
+  width: auto;
+  display: block;
+}
+
+.yn-topo-node:hover .yn-cube {
+  transform: translateY(-5px) scale(1.03);
+  filter: drop-shadow(0 16px 18px rgba(37, 99, 235, 0.26));
+}
+
+/* ---------------------------------------------------------------- 圆台 */
+.yn-pad {
+  position: relative;
+  z-index: 1;
+  width: 168px;
+  height: 58px;
+}
+
+.yn-pad__shadow {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  bottom: -14px;
+  height: 26px;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at 50% 38%,
+    rgba(30, 64, 140, 0.18),
+    rgba(30, 64, 140, 0.04) 58%,
+    rgba(30, 64, 140, 0) 76%
+  );
+  filter: blur(9px);
+  transition: transform 0.35s, opacity 0.35s;
+}
+
+.yn-pad__side {
+  position: absolute;
+  inset: 0;
+  transform: translateY(5px);
+  border-radius: 50%;
+  background: linear-gradient(180deg, #d3e5fb 0%, #a9caf4 55%, #8db4ee 100%);
+}
+
+.yn-pad__top {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at 50% 32%,
+    #ffffff 0%,
+    #fbfdff 40%,
+    #eaf4ff 68%,
+    #d5e7fc 88%,
+    #c8ddf9 100%
+  );
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.98),
+    inset 0 -6px 12px rgba(59, 130, 246, 0.16),
+    inset 0 0 0 1.2px rgba(255, 255, 255, 0.95);
+  transition: box-shadow 0.35s;
+}
+
+.yn-topo-node:hover .yn-pad__shadow {
+  transform: translateY(3px) scale(1.06);
+  opacity: 0.9;
+}
+
+/* ------------------------------------------------- 就绪率 / 进度（替代圆环弧） */
+.yn-meter {
+  position: relative;
+  z-index: 2;
+  width: 168px;
+  height: 3px;
+  margin-top: 6px;
+  border-radius: 2px;
+  background: #eef3fa;
+  overflow: hidden;
+}
+
+.yn-meter span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.45s ease;
+}
+
+/* ---------------------------------------------------------------- 链路 */
+.yn-topo-link__track {
+  position: relative;
+  width: 100%;
+  height: 14px;
+  border-radius: 0;
+  background: none !important;
+}
+
+/* 旧版用 CSS 三角画箭头，新版箭头在 SVG 里，关掉它否则会重影 */
+.yn-topo-link__track::after {
+  display: none !important;
+}
+
+.yn-topo-link__dash {
+  animation: yn-dash 1.1s linear infinite;
+}
+
+@keyframes yn-dash {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+/* 窄屏：卡片缩一点，避免五列时挤成一条 */
+@media (max-width: 1280px) {
+  .yn-topo-node,
+  .yn-card {
+    width: 196px;
+  }
+  .yn-card__cluster {
+    max-width: 104px;
+  }
+  .yn-pad,
+  .yn-meter {
+    width: 152px;
+  }
+}
+
+/* 连线要压在卡片下面一层：卡片是白底，z-index 默认会盖住连线，
+   导致"直接发布"只有标签、看不到那一整条渐变线。 */
+.yn-topo-link {
+  position: relative;
+  z-index: 0;
+}
+
+.yn-topo-node {
+  z-index: 1;
+}
+
+.yn-topo-link__track {
+  width: 48px;
+  flex: none;
 }

@@ -2,8 +2,18 @@ import React from 'react';
 import { Popover } from 'antd';
 
 // ---------------------------------------------------------------------------
-// 发布拓扑 · 节点圆圈 + 链路连接段
-// 圆圈承担三件事：①身份（集群/环境）②版本（版本号 + 构建号）③健康（进度弧）
+// 发布拓扑 · 节点（等距 3D 圆台版）
+//
+// 视觉取自 release-topology 原型：浮空圆台 + 立体立方体 + 悬浮信息卡。
+// **对外契约一个字段都没改**（props / STATE_STYLE / NodeState 全部原样），
+// 所以 Topology.tsx 的 1856 行（数据、权限、菜单、SSE 进度、布局）完全不用动 ——
+// 这次换的只是"长什么样"，不是"怎么工作"。
+//
+// 与原圆环版的语义对照（都不能丢）：
+//   圆环颜色       → 立方体三面 + 状态点 + 圆台外圈淡光
+//   圆环上的进度弧 → 圆台下方那条细横条（就绪率 / 部署进度）
+//   圆圈里的文字   → 上方信息卡（cluster / 环境名 / 版本 / 构建号 / 状态）
+//   集群角标       → 卡片右上角小标签
 // ---------------------------------------------------------------------------
 
 export type NodeState = 'healthy' | 'warning' | 'error' | 'deploying' | 'undeployed' | 'unknown';
@@ -27,11 +37,6 @@ export const STATE_STYLE: Record<NodeState, StateStyle> = {
   unknown: { from: '#eceff3', to: '#d9dde3', solid: '#8c93a0', label: '状态未知' },
 };
 
-const SIZE = 176;
-const R = 78;
-const SW = 7;
-const CIRC = 2 * Math.PI * R;
-
 export interface TopoNodeProps {
   /** 集群标识，如 k8s-prod-01 */
   clusterLabel: string;
@@ -41,7 +46,6 @@ export interface TopoNodeProps {
    * 原先这里显示 ALI / HW（阿里云 ACK / 华为云 CCE），但那三个值是前端写死的：
    * kubeconfig 里只有 server / CA / context 名，**给不出云厂商与区域**。
    * 现在角标改说平台真正知道的事：已接入 / 异常 / 未探测 / 未接入（见 clusterBadgeOf）。
-   * 尺寸与位置保持原样，未做任何版式调整。
    */
   clusterBadge: string;
   envName: string;
@@ -90,17 +94,30 @@ export const TopoNode: React.FC<TopoNodeProps> = ({
   const st = STATE_STYLE[state];
 
   const deployed = state !== 'undeployed' && state !== 'unknown';
-  /** hollow 轨道（虚线空心）：未部署与状态未知都不该画实心进度弧 */
   const hollow = state === 'undeployed' || state === 'unknown';
-  /** 进度弧比例：部署中看构建进度，其余看副本就绪度（分母是**实例总数**，见 prop total） */
+  /** 横条比例：部署中看构建进度，其余看副本就绪度（分母是**实例总数**，见 prop total） */
   const ratio = !deployed ? 0 : state === 'deploying' ? progress / 100 : total ? ready / total : 0;
-  const dash = CIRC * Math.min(1, Math.max(0, ratio));
+  const percent = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+  /** 圆台外圈那层淡光：未部署/未知时不发光（灰盘不该有强调） */
+  const glow = hollow ? 'transparent' : `${st.solid}38`;
+  /**
+   * 立方体三面的颜色。
+   *
+   * `STATE_STYLE` 里 undeployed / unknown 的 from-to 是 #eceff3→#d9dde3，
+   * 那是给**圆形描边**定的浅灰；直接用成立方体的面，白底上几乎看不出体积，
+   * 五个节点像五个幽灵。这里单独给灰色态加深一档，保留"没部署"的低调，
+   * 但让立方体仍然立得住。
+   */
+  const cubeLeft = hollow ? '#dde3ea' : st.from;
+  const cubeRight = hollow ? '#b3bccb' : st.to;
 
   return (
     <Popover
       open={active}
       onOpenChange={onActiveChange}
       trigger="click"
+      // 卡片在节点上方，菜单向右展开不会被卡片挡住；
+      // 向下会盖住圆台且与下一行的卡片打架，所以固定 right。
       placement="right"
       arrow={false}
       rootClassName="yn-topo-pop"
@@ -118,135 +135,77 @@ export const TopoNode: React.FC<TopoNodeProps> = ({
           .join(' ')}
         style={{ animationDelay: `${Math.min(index, 8) * 80}ms` }}
       >
-        <div className="yn-topo-node__disc">
-          {/* 呼吸光环（仅健康/异常时可见，由 CSS 控制） */}
-          <span className="yn-topo-node__halo" style={{ borderColor: st.solid }} />
-
-          <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} className="yn-topo-node__svg">
-            <defs>
-              <linearGradient id={gid} x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor={st.from} />
-                <stop offset="100%" stopColor={st.to} />
-              </linearGradient>
-              <radialGradient id={`${gid}-fill`} cx="50%" cy="42%" r="62%">
-                <stop offset="0%" stopColor="#ffffff" />
-                <stop offset="100%" stopColor={hollow ? '#fafbfc' : '#f7fafd'} />
-              </radialGradient>
-            </defs>
-
-            {/* 内部底色 */}
-            <circle cx={SIZE / 2} cy={SIZE / 2} r={R - SW / 2 - 2} fill={`url(#${gid}-fill)`} />
-
-            {/* 轨道 */}
-            <circle
-              cx={SIZE / 2}
-              cy={SIZE / 2}
-              r={R}
-              fill="none"
-              stroke={hollow ? '#e8ebef' : '#edf1f6'}
-              strokeWidth={SW}
-              strokeDasharray={hollow ? '5 7' : undefined}
-            />
-
-            {/* 内层刻度环：外圈那条是"就绪进度"，这一圈是刻度。
-                纯装饰，但 176px 的圆里如果只有"一圈环 + 一片白"，
-                看着就是个空盘子（用户 2026-10-19 反馈"有点简单"）。
-                加上它，圆里才有仪表盘该有的层次。 */}
-            <circle
-              cx={SIZE / 2}
-              cy={SIZE / 2}
-              r={R - SW - 9}
-              fill="none"
-              stroke={hollow ? '#eef0f3' : '#e8edf5'}
-              strokeWidth={1}
-              strokeDasharray="1 5"
-              opacity={0.95}
-            />
-
-            {/* 进度弧 */}
-            {deployed ? (
-              <circle
-                cx={SIZE / 2}
-                cy={SIZE / 2}
-                r={R}
-                fill="none"
-                stroke={`url(#${gid})`}
-                strokeWidth={SW}
-                strokeLinecap="round"
-                strokeDasharray={`${dash} ${CIRC - dash}`}
-                transform={`rotate(-90 ${SIZE / 2} ${SIZE / 2})`}
-                className="yn-topo-node__arc"
-                style={{ filter: `drop-shadow(0 0 6px ${st.solid}55)` }}
-              />
-            ) : null}
-
-            {/* 部署中：外层旋转虚线环 */}
-            {state === 'deploying' ? (
-              <circle
-                cx={SIZE / 2}
-                cy={SIZE / 2}
-                r={R + 11}
-                fill="none"
-                stroke={st.solid}
-                strokeWidth={2}
-                strokeDasharray="8 10"
-                opacity={0.85}
-                className="yn-topo-node__spin"
-              />
-            ) : null}
-
-            {/* 异常：外层告警环 */}
-            {state === 'error' ? (
-              <circle
-                cx={SIZE / 2}
-                cy={SIZE / 2}
-                r={R + 11}
-                fill="none"
-                stroke={st.solid}
-                strokeWidth={2}
-                strokeDasharray="3 6"
-                opacity={0.9}
-                className="yn-topo-node__alarm"
-              />
-            ) : null}
-
-            {/* 集群角标（原「厂商角标」）：文案与字号未变，只是内容从云厂商改成真实接入状态 */}
-            <g transform={`translate(${SIZE / 2} 14)`}>
-              <rect x={-22} y={-9} width={44} height={18} rx={9} fill={hollow ? '#f2f4f7' : '#ffffff'} stroke={st.solid} strokeWidth={1} />
-              <text x={0} y={3.5} textAnchor="middle" fontSize={9.5} fontWeight={600} fill={st.solid} letterSpacing={0.5}>
-                {clusterBadge}
-              </text>
-            </g>
-          </svg>
-
-          <div className="yn-topo-node__core">
-            <span className="yn-topo-node__cluster" title={clusterLabel}>
+        {/* ---------------------------------------------------------- 信息卡 */}
+        <div className="yn-card">
+          <div className="yn-card__top">
+            <span className="yn-card__cluster" title={clusterLabel}>
               {clusterLabel}
             </span>
-            <span className="yn-topo-node__env">{envName}</span>
-            <span className={`yn-topo-node__ver ${deployed ? 'is-live' : 'is-empty'}`}>
-              {/* 未部署时不显示 "v—"：那一行只在有真实版本时才承载信息，
-                  留个空壳字符反而像是"版本号取不到"。
-                  状态未知时也不写"未部署"——那会把"读不到"说成"没有"。 */}
-              {deployed ? version || '—' : state === 'undeployed' ? '未部署' : '—'}
-            </span>
-            {/* 构建号只在 tag 里真的能认出构建号时才渲染。
-                原先无脑 `buildNo || '—'`：那个 '—' 的意思是"取不到构建号"，
-                而现在的 tag（如 latest、2.1）本来就没有构建号这一段 ——
-                画个 '—' 等于凭空声明"这里本该有东西却没取到"。 */}
-            {deployed && buildNo ? <span className="yn-topo-node__build">{buildNo}</span> : null}
+            <span className={`yn-card__badge ${hollow ? 'is-off' : 'is-on'}`}>{clusterBadge}</span>
           </div>
+
+          <div className="yn-card__name" title={envName}>
+            {envName}
+          </div>
+
+          <div className="yn-card__ver">
+            {/* 未部署时不显示 "v—"：那一行只在有真实版本时才承载信息。
+                状态未知也不写"未部署"——那会把"读不到"说成"没有"。 */}
+            {deployed ? (
+              <>
+                <b>{version || '—'}</b>
+                {buildNo ? <span>{buildNo}</span> : null}
+              </>
+            ) : (
+              <em>{state === 'undeployed' ? '未部署' : '—'}</em>
+            )}
+          </div>
+
+          <div className="yn-card__st">
+            <i style={{ background: st.solid, boxShadow: hollow ? 'none' : `0 0 0 3px ${st.solid}26` }} />
+            <span>
+              {st.label}
+              {deployed && total ? ` ${ready}/${total}` : ''}
+            </span>
+            <em>{stageLabel}</em>
+          </div>
+
+          {/* 部署中才有：构建进度细条（原来的"圆环弧"换到卡片里，更直观） */}
+          {state === 'deploying' ? (
+            <div className="yn-card__bar">
+              <span style={{ width: `${percent}%`, background: st.solid }} />
+            </div>
+          ) : null}
         </div>
 
-        <div className="yn-topo-node__foot">
-          {/* color 也要给：光晕用的是 currentColor，只设 background 的话
-              光会长成继承色（灰），与圆环的颜色对不上。 */}
-          <span className="yn-topo-node__dot" style={{ background: st.solid, color: st.solid }} />
-          <span className="yn-topo-node__state">
-            {st.label}
-            {deployed && total ? ` ${ready}/${total}` : ''}
-          </span>
-          <span className="yn-topo-node__stage">{stageLabel}</span>
+        {/* ---------------------------------------------------------- 立方体 */}
+        <div className="yn-cube" aria-hidden="true">
+          <svg viewBox="0 12 100 97" xmlns="http://www.w3.org/2000/svg">
+            <g stroke="#ffffff" strokeOpacity={0.85} strokeWidth={1.3} strokeLinejoin="round">
+              <path d="M13 36 L50 58 L50 101 L13 79 Z" fill={cubeLeft} />
+              <path d="M87 36 L50 58 L50 101 L87 79 Z" fill={cubeRight} />
+              <path d="M50 14 L87 36 L50 58 L13 36 Z" fill="#ffffff" />
+            </g>
+            <g stroke="#ffffff" strokeOpacity={0.62} strokeWidth={1.8} strokeLinecap="round">
+              <path d="M19 48 L34 57" />
+              <path d="M19 61 L34 70" />
+              <path d="M19 74 L34 83" />
+            </g>
+            <circle cx="70" cy="52" r="2" fill="#ffffff" fillOpacity={0.9} />
+            <circle cx="70" cy="62" r="1.6" fill="#ffffff" fillOpacity={0.55} />
+          </svg>
+        </div>
+
+        {/* ---------------------------------------------------------- 圆台 */}
+        <div className="yn-pad">
+          <span className="yn-pad__shadow" />
+          <span className="yn-pad__side" />
+          <span className="yn-pad__top" style={{ boxShadow: `0 0 0 3px ${glow}` }} />
+        </div>
+
+        {/* ------------------------------------------- 就绪率 / 进度（替代圆环弧） */}
+        <div className="yn-meter" aria-hidden="true">
+          <span style={{ width: `${percent}%`, background: hollow ? 'transparent' : st.solid }} />
         </div>
       </div>
     </Popover>
@@ -264,8 +223,18 @@ export interface TopoLinkProps {
   index: number;
 }
 
+/**
+ * 阶段之间的连线。
+ *
+ * 原版是一条实色细线 + 一个流动光点；这一版改成**绿→蓝渐变 + 流动虚线**，
+ * 与原型一致。`active=false`（目标环境还没发过）时整条线降为灰色虚线，
+ * 语义与原版一致：链路的"亮"代表这一步真的发生过。
+ */
 export const TopoLink: React.FC<TopoLinkProps> = ({ gate, color, active, index }) => {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, '');
+  const gid = `lk-${uid}`;
   const tone = active ? color : '#d9dde3';
+
   return (
     <div
       className={`yn-topo-link ${active ? 'is-active' : ''}`}
@@ -277,16 +246,43 @@ export const TopoLink: React.FC<TopoLinkProps> = ({ gate, color, active, index }
       >
         {gate}
       </span>
-      <span
-        className="yn-topo-link__track"
-        style={{ color: tone, background: `linear-gradient(90deg, ${tone}22, ${tone})` }}
-      >
-        {active ? (
-          <span
-            className="yn-topo-link__flow"
-            style={{ background: color, boxShadow: `0 0 8px ${color}` }}
+      <span className="yn-topo-link__track">
+        <svg width="100%" height="14" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            {/* ⚠️ 必须 userSpaceOnUse：水平线的 bounding box 高度是 0，
+                默认的 objectBoundingBox 会让渐变退化成透明 —— 线画了却看不见，
+                排查起来像"z-index 被挡住"，实际是渐变没渲染。 */}
+            <linearGradient id={gid} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100%" y2="0">
+              <stop offset="0%" stopColor={active ? '#34d399' : tone} />
+              <stop offset="45%" stopColor={active ? '#38bdf8' : tone} />
+              <stop offset="100%" stopColor={active ? '#2563eb' : tone} />
+            </linearGradient>
+          </defs>
+          <line
+            x1="0"
+            y1="7"
+            x2="100%"
+            y2="7"
+            stroke={`url(#${gid})`}
+            strokeWidth={active ? 2.2 : 1.5}
+            strokeLinecap="round"
+            strokeDasharray={active ? undefined : '4 5'}
           />
-        ) : null}
+          {active ? (
+            <line
+              x1="0"
+              y1="7"
+              x2="100%"
+              y2="7"
+              stroke="#ffffff"
+              strokeWidth={2.2}
+              strokeLinecap="round"
+              strokeDasharray="4 16"
+              opacity={0.9}
+              className="yn-topo-link__dash"
+            />
+          ) : null}
+        </svg>
       </span>
     </div>
   );
