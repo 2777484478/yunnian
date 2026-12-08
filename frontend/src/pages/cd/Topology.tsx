@@ -1199,8 +1199,19 @@ const Topology: React.FC = () => {
     envList.forEach((e) => orders.add(stageOf(e).order));
     return Math.max(1, orders.size);
   }, [envList]);
-  const SCENE_W = Math.max(1240, 376 + (colCount - 1) * 420);
-  const COL_GAP = colCount <= 1 ? 0 : (SCENE_W - 376) / (colCount - 1);
+  /**
+   * 列间距**固定 420**（卡片 232 + 两侧各 94 呼吸），场景宽度按列数算：
+   *
+   *   1 列 → 376      2 列 → 796      3 列 → 1216
+   *
+   * ⚠️ 这里**不能**写 `max(1240, ...)`。之前有那个下限，只看到 2 个阶段
+   * （比如权限受限、只有 3 个环境的账号）时，场景仍是 1240 宽，
+   * 间距被摊成 (1240-376)/1 = 864px —— 两列一个贴最左、一个贴最右，
+   * 中间空出一大片（2026-12-08 用户用 chenchaoe 账号看到的就是这个）。
+   * 列少就该窄，靠下面 fit() 的居中补齐左右留白。
+   */
+  const COL_GAP = 420;
+  const SCENE_W = colCount <= 1 ? 376 : 376 + (colCount - 1) * COL_GAP;
 
   /**
    * 场景整体缩放。
@@ -1382,12 +1393,16 @@ const Topology: React.FC = () => {
     el.style.setProperty('--par-y', String(((e.clientY - r.top) / r.height - 0.5) * 2));
   };
   const [sceneScale, setSceneScale] = useState(1);
+  /** 缩放后场景比容器窄时，左右均分剩余空间（否则会贴左，右边空一大块） */
+  const [sceneOffsetX, setSceneOffsetX] = useState(0);
   useEffect(() => {
     const fit = () => {
       const avail = window.innerWidth - CANVAS_CHROME;
-      // 下限 0.62：再小 13px 的正文就成 8px，等于看不清
+      // 下限 0.5：再小 13px 的正文就成 6px，等于看不清
       // 上限 0.82：用户确认过的尺寸（0.75 太小，看着"缩了一圈"）。
-      setSceneScale(Math.max(0.5, Math.min(0.82, avail / SCENE_W)));
+      const s = Math.max(0.5, Math.min(0.82, avail / SCENE_W));
+      setSceneScale(s);
+      setSceneOffsetX(Math.max(0, (avail - SCENE_W * s) / 2));
     };
     fit();
     window.addEventListener('resize', fit);
@@ -1441,7 +1456,13 @@ const Topology: React.FC = () => {
           onMouseMove={onSceneMouseMove}
           onMouseLeave={resetParallax}
           className="yn-topo__scene"
-          style={{ width: SCENE_W, height: sceneH, transform: `scale(${sceneScale})` }}
+          /* transform-origin 是 top left，translateX 的数值按**屏幕像素**算，
+             顺序写成 translate 在前、scale 在后（CSS 从右往左作用于元素坐标）。 */
+          style={{
+            width: SCENE_W,
+            height: sceneH,
+            transform: `translateX(${sceneOffsetX}px) scale(${sceneScale})`,
+          }}
         >
           <div className="yn-topo__glow g1" />
           <div className="yn-topo__glow g2" />
