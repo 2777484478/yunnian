@@ -1393,16 +1393,12 @@ const Topology: React.FC = () => {
     el.style.setProperty('--par-y', String(((e.clientY - r.top) / r.height - 0.5) * 2));
   };
   const [sceneScale, setSceneScale] = useState(1);
-  /** 缩放后场景比容器窄时，左右均分剩余空间（否则会贴左，右边空一大块） */
-  const [sceneOffsetX, setSceneOffsetX] = useState(0);
   useEffect(() => {
     const fit = () => {
       const avail = window.innerWidth - CANVAS_CHROME;
       // 下限 0.5：再小 13px 的正文就成 6px，等于看不清
       // 上限 0.82：用户确认过的尺寸（0.75 太小，看着"缩了一圈"）。
-      const s = Math.max(0.5, Math.min(0.82, avail / SCENE_W));
-      setSceneScale(s);
-      setSceneOffsetX(Math.max(0, (avail - SCENE_W * s) / 2));
+      setSceneScale(Math.max(0.5, Math.min(0.82, avail / SCENE_W)));
     };
     fit();
     window.addEventListener('resize', fit);
@@ -1456,13 +1452,10 @@ const Topology: React.FC = () => {
           onMouseMove={onSceneMouseMove}
           onMouseLeave={resetParallax}
           className="yn-topo__scene"
-          /* transform-origin 是 top left，translateX 的数值按**屏幕像素**算，
-             顺序写成 translate 在前、scale 在后（CSS 从右往左作用于元素坐标）。 */
-          style={{
-            width: SCENE_W,
-            height: sceneH,
-            transform: `translateX(${sceneOffsetX}px) scale(${sceneScale})`,
-          }}
+          /* 不做水平居中 —— 链路语义是**自左向右**展开：
+             1 列时第一个节点就落在左侧固定位置，右侧留白；
+             之前居中会让"只有一个环境"的账号看到一节悬在画面中间。 */
+          style={{ width: SCENE_W, height: sceneH, transform: `scale(${sceneScale})` }}
         >
           <div className="yn-topo__glow g1" />
           <div className="yn-topo__glow g2" />
