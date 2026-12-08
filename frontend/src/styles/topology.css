@@ -961,24 +961,32 @@
    =========================================================================== */
 
 .yn-topo-node {
-  width: 216px;
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  /* 0×0 的中心点容器：left/top 由外层的定位 div 给出（见 renderChain），
+     这里用 relative 只当作三层绝对定位的参照物 */
+  position: relative;
+  width: 0;
+  height: 0;
   cursor: pointer;
   user-select: none;
-  padding-bottom: 16px;
   animation: yn-node-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* ---------------------------------------------------------------- 信息卡 */
 .yn-card {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  /* 卡片底 = 圆台半高(33) + 立方体高(104) + 8，与原型一致：
+     卡片离立方体有一段空，才有"悬浮信息卡"的层次，而不是贴在图标头上。
+
+     ⚠️ 这个值必须 ≥ 立方体顶边（bottom 28 + height 88 = 116），否则卡片
+     （z-index 3）会把立方体（z-index 2）的上半截盖住 —— 2026-12-08 用户
+     看到的就是这个。取 138，留出 22px 白（卡片下缘还有个 9px 的尖角，
+     净间距约 10px，和原型一致）。 */
+  bottom: 138px;
+  transform: translateX(-50%);
   z-index: 3;
-  width: 216px;
-  padding: 9px 12px 10px;
-  margin-bottom: -4px;
+  width: 232px;
+  padding: 10px 13px 11px;
   background: #ffffff;
   border: 1px solid #eaf1fb;
   border-radius: 12px;
@@ -1003,7 +1011,6 @@
 }
 
 .yn-topo-node:hover .yn-card {
-  transform: translateY(-3px);
   box-shadow:
     0 2px 4px rgba(16, 24, 40, 0.05),
     0 20px 34px -18px rgba(37, 99, 235, 0.32);
@@ -1137,13 +1144,13 @@
 
 /* ---------------------------------------------------------------- 立方体 */
 .yn-cube {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  /* 底边落在圆台上沿（半高 33 - 2），立方体是整个"立"在盘面上的 */
+  bottom: 28px;
+  transform: translateX(-50%);
   z-index: 2;
-  height: 84px;
-  /* 上负 margin：viewBox 顶部还有 12 个单位空白（原型留白），
-     不抵掉的话卡片下沿到立方体之间会空出一大截，看着像断开的两块。
-     下负 margin：让立方体底部真正**插进**圆台，而不是悬在上面。 */
-  margin: 8px 0 -24px;
+  height: 88px;
   filter: drop-shadow(0 10px 12px rgba(37, 99, 235, 0.18));
   transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.25, 1), filter 0.35s;
 }
@@ -1152,44 +1159,56 @@
   height: 100%;
   width: auto;
   display: block;
+  overflow: visible;
 }
 
+/* ⚠️ hover **不移动任何图形**（2026-12-08 用户反馈"鼠标放置图形直接移动了"）。
+   反馈只走阴影和描边：位置一动，五个盘会互相"错位"，看着像布局不稳。 */
 .yn-topo-node:hover .yn-cube {
-  transform: translateY(-5px) scale(1.03);
-  filter: drop-shadow(0 16px 18px rgba(37, 99, 235, 0.26));
+  filter: drop-shadow(0 14px 16px rgba(37, 99, 235, 0.24));
 }
 
 /* ---------------------------------------------------------------- 圆台 */
 .yn-pad {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 186px;
+  height: 66px;
+  transform: translate(-50%, -50%);
   z-index: 1;
-  width: 168px;
-  height: 58px;
 }
 
 .yn-pad__shadow {
   position: absolute;
-  left: 8%;
-  right: 8%;
-  bottom: -14px;
-  height: 26px;
+  /* 原型 .pad-shadow：left/right 6%、bottom -30、height 30、blur 11 —— 影子拉得更远更散 */
+  left: 6%;
+  right: 6%;
+  bottom: -30px;
+  height: 30px;
   border-radius: 50%;
   background: radial-gradient(
     ellipse at 50% 38%,
-    rgba(30, 64, 140, 0.18),
-    rgba(30, 64, 140, 0.04) 58%,
+    rgba(30, 64, 140, 0.2),
+    rgba(30, 64, 140, 0.05) 58%,
     rgba(30, 64, 140, 0) 76%
   );
-  filter: blur(9px);
+  filter: blur(11px);
   transition: transform 0.35s, opacity 0.35s;
 }
 
 .yn-pad__side {
   position: absolute;
   inset: 0;
-  transform: translateY(5px);
+  /* 厚度：原型盘子的侧壁是**看得见**的一圈蓝，只 translate 3~5px 会扁成一张纸 */
+  transform: translateY(9px);
   border-radius: 50%;
-  background: linear-gradient(180deg, #d3e5fb 0%, #a9caf4 55%, #8db4ee 100%);
+  background: linear-gradient(180deg, #dceafc 0%, #a6c8f5 48%, #7fade9 100%);
+  /* 一圈亮蓝描边：参考图的盘子有一条清晰的外缘线，
+     没有它整个盘面会糊在白色背景里，"立体"就成了"一片白" */
+  box-shadow:
+    0 0 0 1px #b9d4f5,
+    0 8px 16px -12px rgba(37, 99, 235, 0.5);
 }
 
 .yn-pad__top {
@@ -1204,25 +1223,53 @@
     #d5e7fc 88%,
     #c8ddf9 100%
   );
+  /* 内阴影是"盘面凹陷"的来源，别删。最后的 var(--pad-glow) 是状态外圈，
+     由 JSX 通过 CSS 变量传入（未部署/未知时是 transparent）。 */
   box-shadow:
     inset 0 1px 2px rgba(255, 255, 255, 0.98),
     inset 0 -6px 12px rgba(59, 130, 246, 0.16),
-    inset 0 0 0 1.2px rgba(255, 255, 255, 0.95);
+    inset 0 0 0 1.2px rgba(255, 255, 255, 0.95),
+    0 0 0 3px var(--pad-glow, transparent);
   transition: box-shadow 0.35s;
 }
 
-.yn-topo-node:hover .yn-pad__shadow {
-  transform: translateY(3px) scale(1.06);
-  opacity: 0.9;
+/* 立方体在盘面上的投影（原型 .icon-shadow）
+   —— 宽度 = 盘宽 62%，扁平椭圆，中心略偏上，blur 4。 */
+.yn-pad__icon-shadow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  /* 原型是 62%×16，但在我们的盘面上被白色中心压住了 ——
+     放大到 74%×20、加深一档，才和参考图里"盘面中间那块灰蓝"等价。 */
+  width: 74%;
+  height: 20px;
+  transform: translate(-50%, -32%);
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    rgba(30, 74, 160, 0.44),
+    rgba(30, 74, 160, 0.16) 46%,
+    rgba(30, 74, 160, 0) 72%
+  );
+  filter: blur(5px);
+  pointer-events: none;
+}
+
+.yn-topo-node:hover .yn-pad__side {
+  box-shadow:
+    0 0 0 1px #a8c9f2,
+    0 10px 20px -10px rgba(37, 99, 235, 0.55);
 }
 
 /* ------------------------------------------------- 就绪率 / 进度（替代圆环弧） */
 .yn-meter {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, 46px);
   z-index: 2;
   width: 168px;
   height: 3px;
-  margin-top: 6px;
   border-radius: 2px;
   background: #eef3fa;
   overflow: hidden;
@@ -1254,8 +1301,9 @@
 }
 
 @keyframes yn-dash {
+  /* 原型 dashmove：起点到 -40（dash 周期 5+15=20 的整数倍），1.15s 走完 */
   to {
-    stroke-dashoffset: -20;
+    stroke-dashoffset: -40;
   }
 }
 
@@ -1288,4 +1336,342 @@
 .yn-topo-link__track {
   width: 48px;
   flex: none;
+}
+
+/* ===========================================================================
+   等距 3D 场景（2026-12-08 第二轮）
+
+   上一版用 flex 流式排布，节点挤在一起，和原型根本不是一个东西。
+   原型是**固定画布 + 整体缩放**的插画式布局：
+       场景 1240×H → 按容器宽度整体 scale → 节点按列/行绝对定位
+   这一节就是照这个做的。坐标计算在 Topology.tsx 的 renderChain 里。
+   =========================================================================== */
+
+.yn-topo__scene-outer {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+
+.yn-topo__scene {
+  position: relative;
+  transform-origin: top left;
+  will-change: transform;
+}
+
+/* 等距网格：两层斜线交叉，极浅，只在场景中央可见（边缘用遮罩淡出） */
+.yn-topo__floor {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-mask-image: radial-gradient(ellipse 62% 62% at 50% 50%, #000 42%, transparent 84%);
+  mask-image: radial-gradient(ellipse 62% 62% at 50% 50%, #000 42%, transparent 84%);
+}
+
+.yn-topo__glow {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(40px);
+}
+
+.yn-topo__glow.g1 {
+  width: 720px;
+  height: 420px;
+  left: 90px;
+  top: 150px;
+  background: radial-gradient(circle, rgba(147, 197, 253, 0.34), rgba(147, 197, 253, 0) 68%);
+}
+
+.yn-topo__glow.g2 {
+  width: 620px;
+  height: 380px;
+  right: 40px;
+  top: 60px;
+  background: radial-gradient(circle, rgba(191, 219, 254, 0.4), rgba(191, 219, 254, 0) 70%);
+}
+
+.yn-topo__links-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.yn-topo__link-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  font-size: 10.5px;
+  color: #6b7c92;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #eaf1fb;
+  border-radius: 20px;
+  box-shadow: 0 6px 14px -10px rgba(15, 23, 42, 0.4);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.yn-topo__link-label::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #34d399, #2563eb);
+}
+
+.yn-topo__link-label b {
+  color: #2563eb;
+  font-weight: 500;
+}
+
+/* 阶段标尺（01 自测 / 02 预发 / 03 生产） */
+.yn-topo__stage-tag--removed {
+  position: absolute;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 11px;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.4px;
+  color: #7f97b4;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #e8eff9;
+  border-radius: 20px;
+  box-shadow: 0 4px 10px -6px rgba(15, 23, 42, 0.14);
+  white-space: nowrap;
+  z-index: 4;
+}
+
+.yn-topo__stage-tag--removed b {
+  color: #2563eb;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.yn-topo__guide {
+  position: absolute;
+  width: 1px;
+  background: repeating-linear-gradient(180deg, #dfe9f6 0 4px, transparent 4px 10px);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+/* 场景里的浮空呼吸：整体轻微上下浮动（原型是每个节点错峰，这里统一节奏更稳） */
+@keyframes yn-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+
+.yn-topo__link-flow {
+  animation: yn-dash 1.15s linear infinite;
+}
+
+/* 浮空呼吸：每个节点错相位，五个盘不会同步一起上下，才像"各自漂浮" */
+@keyframes yn-node-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+
+.yn-topo-node {
+  animation: yn-node-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 80ms);
+}
+
+/* 浮动只作用于「圆台 + 立方体」这一层：卡片静止，读起来才不晕。
+   7s 周期、7px 幅度、每个节点错 1.3s 相位 —— 五个盘不会同步起落。 */
+.yn-floater {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  animation: yn-node-float 7s ease-in-out infinite;
+  animation-delay: calc(var(--i, 0) * -1.3s);
+}
+
+.yn-topo-node--enter {
+  animation: yn-node-pop 0.85s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+
+.yn-topo__nodes-layer {
+  position: absolute;
+  inset: 0;
+  transition: transform 0.25s ease-out;
+}
+
+.yn-topo__floor {
+  transition: transform 0.25s ease-out;
+}
+
+/* 视差：网格往一个方向、节点往反方向，两者不同步才有空间层次。
+   --par-x / --par-y 由 Topology.tsx 在 mousemove 里写到 .yn-topo__scene 上。 */
+.yn-topo__scene .yn-topo__floor {
+  transform: translate(calc(var(--par-x, 0) * 4px), calc(var(--par-y, 0) * 3px));
+}
+
+.yn-topo__scene .yn-topo__nodes-layer {
+  transform: translate(calc(var(--par-x, 0) * -2.5px), calc(var(--par-y, 0) * -2px));
+}
+
+/* ===========================================================================
+   发布波次（2026-12-08）
+
+   原型每 ~9 秒跑一轮：节点依次点亮 1s → 光球沿连线飞 1.15s → 全部熄灭 → 停 2.4s 再循环。
+   这里是**纯装饰**：不改任何数据、不影响按钮可用性，只是把"发布链路是活的"演出来。
+   =========================================================================== */
+
+/* 浮动层拆成两层：外层做 hover 位移，内层做浮动动画。
+   合成一层的话 animation 的 transform 会把 transition 完全压掉 —— 鼠标放上去不动。 */
+.yn-floater {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.25, 1);
+}
+
+.yn-floater__inner {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  animation: yn-node-float 7s ease-in-out infinite;
+  animation-delay: calc(var(--i, 0) * -1.3s);
+}
+
+/* 鼠标悬停：整个节点（卡片 + 圆台 + 立方体）**轻微上浮** 4px。
+   上一版我把它删干净了，其实用户要的是"轻"，不是"不动"。 */
+.yn-topo-node:hover .yn-floater {
+  transform: translateY(-4px);
+}
+
+.yn-topo-node:hover .yn-card {
+  transform: translateX(-50%) translateY(-4px);
+}
+
+/* 波次点亮：盘面提亮 + 外圈两道扩散波纹
+   ⚠️ 关键是那两段 box-shadow（原型 style.css:281-282）：只有一圈 2px 细边
+   在浅色底上根本看不出来，必须带内外光晕才有"扩散的光"的感觉。 */
+.yn-pad__ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(37, 99, 235, 0.65);
+  box-shadow:
+    0 0 14px rgba(59, 130, 246, 0.45),
+    inset 0 0 10px rgba(59, 130, 246, 0.18);
+  /* 平时不可见，只有动画把它点亮 —— 原型也是 opacity:0 起手 */
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: center;
+}
+
+/* 原型的 .node.active .ring：1.6s ease-out **infinite**，第二道延迟 .55s。
+   节点亮着期间一直循环（不是只闪一次）。 */
+.yn-topo-node.is-wave .yn-pad__ripple {
+  animation: yn-ripple 1.6s ease-out infinite;
+}
+
+.yn-topo-node.is-wave .yn-pad__ripple.r2 {
+  animation-delay: 0.55s;
+}
+
+/* 与原型 @keyframes ripple 完全一致：只动 opacity 与 scale */
+@keyframes yn-ripple {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.86);
+  }
+  75% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+.yn-topo-node.is-wave .yn-pad__top {
+  box-shadow:
+    inset 0 1px 3px rgba(255, 255, 255, 1),
+    inset 0 -6px 14px rgba(59, 130, 246, 0.24),
+    inset 0 0 0 1.4px rgba(255, 255, 255, 1),
+    0 0 0 3px rgba(96, 165, 250, 0.34),
+    0 0 26px rgba(96, 165, 250, 0.55);
+}
+
+.yn-topo-node.is-wave .yn-pad__side {
+  box-shadow:
+    0 0 0 1px #a8c9f2,
+    0 12px 24px -10px rgba(37, 99, 235, 0.6);
+}
+
+.yn-topo-node.is-wave .yn-card {
+  border-color: #a9cdf8;
+  box-shadow:
+    0 2px 4px rgba(16, 24, 40, 0.05),
+    0 20px 36px -18px rgba(37, 99, 235, 0.45);
+}
+
+.yn-topo-node.is-wave .yn-card__ver b {
+  animation: yn-ver-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes yn-ver-pulse {
+  0%, 100% {
+    color: #2563eb;
+  }
+  50% {
+    color: #1d4ed8;
+    text-shadow: 0 0 14px rgba(59, 130, 246, 0.45);
+  }
+}
+
+/* 波次传送光球 */
+/* 波次光球。
+   ⚠️ 尺寸与颜色**全部在 JSX 的 SVG 属性里**（r=4.6 / stroke-width=2 / r=14 blur3，
+   与原型 app.js 逐字一致）。这里**不要**再写 stroke-width / r / fill ——
+   CSS 会盖过 SVG 属性，之前就是在这写了 5，把 2 顶掉了。 */
+.yn-topo__wave-dot,
+.yn-topo__wave-halo {
+  pointer-events: none;
+}
+
+/* hover 时暂停浮动：不暂停的话，内层动画的位移会把外层 -4px 抵消掉，
+   实测只有 1px —— 看着像"没动"。 */
+.yn-topo-node:hover .yn-floater__inner {
+  animation-play-state: paused;
+}
+
+/* hover 上浮：直接作用在三个绝对定位层上。
+   不依赖外层 .yn-floater 的 transform —— 那层的位移会被内层浮动动画抵消，
+   实测圆台纹丝不动、只有卡片抬了 3px，看着像"卡片脱开了盘面"。 */
+.yn-topo-node:hover .yn-floater {
+  transform: none;
+}
+
+.yn-topo-node:hover .yn-pad {
+  transform: translate(-50%, calc(-50% - 4px));
+}
+
+.yn-topo-node:hover .yn-cube {
+  transform: translateX(-50%) translateY(-4px);
+}
+
+.yn-topo-node:hover .yn-meter {
+  transform: translate(-50%, calc(46px - 4px));
 }

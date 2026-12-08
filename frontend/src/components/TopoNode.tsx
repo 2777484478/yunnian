@@ -70,6 +70,8 @@ export interface TopoNodeProps {
   active: boolean;
   onActiveChange: (open: boolean) => void;
   menu: React.ReactNode;
+  /** 发布波次当前点亮到这个节点（装饰性动画，与真实部署状态无关） */
+  waving?: boolean;
 }
 
 export const TopoNode: React.FC<TopoNodeProps> = ({
@@ -88,6 +90,7 @@ export const TopoNode: React.FC<TopoNodeProps> = ({
   active,
   onActiveChange,
   menu,
+  waving,
 }) => {
   const rawId = React.useId();
   const gid = `topo-${rawId.replace(/[^a-zA-Z0-9]/g, '')}`;
@@ -108,8 +111,19 @@ export const TopoNode: React.FC<TopoNodeProps> = ({
    * 五个节点像五个幽灵。这里单独给灰色态加深一档，保留"没部署"的低调，
    * 但让立方体仍然立得住。
    */
-  const cubeLeft = hollow ? '#dde3ea' : st.from;
-  const cubeRight = hollow ? '#b3bccb' : st.to;
+  /**
+   * 立方体三面。
+   *
+   * 原型用的是固定的一套蓝（左中蓝 / 右深蓝 / 顶浅蓝）—— 那是它的视觉主体，
+   * 之前我直接拿状态色（青/灰）当卦面，整片图就散了。这里改成：
+   * **正常态沿用原型蓝**，只有异常 / 未就绪 / 未部署才换色，
+   * 这样 90% 的时间画面和原型一致，出问题时又能一眼看出来。
+   */
+  const cube = hollow
+    ? { l: '#dde3ea', r: '#b3bccb', t: '#f0f4f9' }
+    : state === 'healthy'
+      ? { l: '#89b1f2', r: '#4f83dd', t: '#c2daf9' }
+      : { l: st.from, r: st.to, t: '#ffffff' };
 
   return (
     <Popover
@@ -124,16 +138,26 @@ export const TopoNode: React.FC<TopoNodeProps> = ({
       styles={{ body: { padding: 0, background: 'transparent', boxShadow: 'none' } }}
       content={menu}
     >
+      {/* 节点是「以中心点为原点」的 0×0 容器，内部三层用绝对定位向四周展开。
+          这是原型 release-topology 的做法：位置由场景统一给出（left/top），
+          节点自己只管把圆台、立方体、卡片摆在中心点周围 ——
+          所以卡片能悬浮在很远的上方，而不会像 flex 布局那样挤在一起。 */}
       <div
         className={[
           'yn-topo-node',
           `yn-topo-node--${state}`,
           active ? 'is-active' : '',
+          waving ? 'is-wave' : '',
           entering ? 'yn-topo-node--enter' : '',
         ]
           .filter(Boolean)
           .join(' ')}
-        style={{ animationDelay: `${Math.min(index, 8) * 80}ms` }}
+        style={
+          {
+            animationDelay: `${Math.min(index, 8) * 80}ms`,
+            '--i': index,
+          } as React.CSSProperties
+        }
       >
         {/* ---------------------------------------------------------- 信息卡 */}
         <div className="yn-card">
@@ -178,13 +202,18 @@ export const TopoNode: React.FC<TopoNodeProps> = ({
           ) : null}
         </div>
 
-        {/* ---------------------------------------------------------- 立方体 */}
+        {/* 浮动层：只有**圆台 + 立方体 + 就绪条**在呼吸，卡片是静止的。
+            原型就是这个结构（.floater 包 pad+icon，card 在外面）——
+            之前我把浮动加在整个节点上，卡片跟着上下晃，读起来很累。 */}
+        <div className="yn-floater">
+          <div className="yn-floater__inner">
+          {/* -------------------------------------------------------- 立方体 */}
         <div className="yn-cube" aria-hidden="true">
           <svg viewBox="0 12 100 97" xmlns="http://www.w3.org/2000/svg">
             <g stroke="#ffffff" strokeOpacity={0.85} strokeWidth={1.3} strokeLinejoin="round">
-              <path d="M13 36 L50 58 L50 101 L13 79 Z" fill={cubeLeft} />
-              <path d="M87 36 L50 58 L50 101 L87 79 Z" fill={cubeRight} />
-              <path d="M50 14 L87 36 L50 58 L13 36 Z" fill="#ffffff" />
+              <path d="M13 36 L50 58 L50 101 L13 79 Z" fill={cube.l} />
+              <path d="M87 36 L50 58 L50 101 L87 79 Z" fill={cube.r} />
+              <path d="M50 14 L87 36 L50 58 L13 36 Z" fill={cube.t} />
             </g>
             <g stroke="#ffffff" strokeOpacity={0.62} strokeWidth={1.8} strokeLinecap="round">
               <path d="M19 48 L34 57" />
@@ -198,14 +227,29 @@ export const TopoNode: React.FC<TopoNodeProps> = ({
 
         {/* ---------------------------------------------------------- 圆台 */}
         <div className="yn-pad">
+          <span className="yn-pad__ripple r1" />
+          <span className="yn-pad__ripple r2" />
           <span className="yn-pad__shadow" />
           <span className="yn-pad__side" />
-          <span className="yn-pad__top" style={{ boxShadow: `0 0 0 3px ${glow}` }} />
+          {/*
+            ⚠️ 这里**不能**用内联 boxShadow —— 它会把 .yn-pad__top 里那三条
+            inset（盘面内阴影 + 高光）整体顶掉，盘面就成了一张纯白纸。
+            外圈光改用 CSS 变量，由样式表拼在 box-shadow 最后一项。
+          */}
+          <span
+            className="yn-pad__top"
+            style={{ ['--pad-glow' as string]: glow } as React.CSSProperties}
+          />
+          {/* 立方体投在盘面上的影子（原型 .icon-shadow）。少了它盘面是平的，
+              中间那块灰蓝凹陷就是它。 */}
+          <span className="yn-pad__icon-shadow" aria-hidden="true" />
         </div>
 
-        {/* ------------------------------------------- 就绪率 / 进度（替代圆环弧） */}
-        <div className="yn-meter" aria-hidden="true">
-          <span style={{ width: `${percent}%`, background: hollow ? 'transparent' : st.solid }} />
+          {/* ----------------------------------------- 就绪率 / 进度（替代圆环弧） */}
+          <div className="yn-meter" aria-hidden="true">
+            <span style={{ width: `${percent}%`, background: hollow ? 'transparent' : st.solid }} />
+          </div>
+          </div>
         </div>
       </div>
     </Popover>

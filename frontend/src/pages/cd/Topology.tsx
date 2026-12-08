@@ -43,7 +43,7 @@ import { PageHeader, SectionCard } from '@/components/ui';
 import DeployRiskBanner from '@/components/DeployRiskBanner';
 import { LogPanel } from '@/components/LogPanel';
 import BatchDeployWizard from '@/components/BatchDeployWizard';
-import { STATE_STYLE, TopoLink, TopoNode } from '@/components/TopoNode';
+import { STATE_STYLE, TopoNode } from '@/components/TopoNode';
 import type { NodeState } from '@/components/TopoNode';
 import {
   clusterBadgeOf,
@@ -1153,6 +1153,7 @@ const Topology: React.FC = () => {
         active={activeEnv === env.key}
         onActiveChange={(open) => setActiveEnv(open ? env.key : null)}
         menu={menu}
+        waving={wave.active === env.key}
       />
     );
   };
@@ -1174,28 +1175,410 @@ const Topology: React.FC = () => {
    */
   const groupByStageOrder = (envs: Environment[]): Environment[][] => groupByStage(envs);
 
+  /**
+   * 场景尺寸与行位。
+   *
+   * 这一套数值直接取自 release-topology 原型（1240 宽、首行 y=304、行距 314）。
+   * 原型是**固定画布 + 整体缩放**的插画式布局，不是流式排版 ——
+   * 上一版我按 flex 排，节点挤成一团，完全不是那个空间感。
+   */
+  const ROW_Y0 = 304;
+  const ROW_GAP = 314;
+
+  /**
+   * 场景宽度**随列数增长**，而不是写死 1240。
+   *
+   * 写死的话环境一多（比如 8 个 → 4 列），列间距被均分到 300 出头，
+   * 而卡片本身就有 232 宽 —— 直接压在一起，页面就变形了。
+   * 现在列间距固定 420（卡片 232 + 两侧各 94 的呼吸空间），
+   * 列多了场景变宽、整体缩放比变小，比例不变。
+   */
+  const colCount = useMemo(() => {
+    if (!envList.length) return 1;
+    const orders = new Set<number>();
+    envList.forEach((e) => orders.add(stageOf(e).order));
+    return Math.max(1, orders.size);
+  }, [envList]);
+  const SCENE_W = Math.max(1240, 376 + (colCount - 1) * 420);
+  const COL_GAP = colCount <= 1 ? 0 : (SCENE_W - 376) / (colCount - 1);
+
+  /**
+   * 场景整体缩放。
+   *
+   * ⚠️ 不用 canvasRef 量宽度：首屏走的是 loading 分支，canvas 还没渲染，
+   * `clientWidth` 是 0 → 直接落到最小缩放 0.55，整页字小一半（踩过一次）。
+   * 用窗口宽度减去「侧边栏 200 + 页面左右 padding 40 + canvas padding」更稳，
+   * 不依赖任何 ref 的挂载时序。
+   */
+  const CANVAS_CHROME = 280;
+  /**
+   * 视差：网格与节点反向位移，制造"隔着一层玻璃看场景"的纵深。
+   *
+   * 绑在场景的 onMouseMove 上而不是 window —— 场景是**条件渲染**的，
+   * 用 effect 去绑 window 时 ref 往往还是 null（首屏走 loading 分支），
+   * 事件永远挂不上，表现为"代码在、效果没有"。合成事件不受这个时序影响。
+   */
+  /**
+   * 发布波次（装饰动画）。
+   *
+   * 原型每 ~9 秒演一遍：节点依次点亮 1s → 光球沿连线飞 1.15s → 全灭 → 停 2.4s。
+   * 这里**只做视觉**，不写任何库、不碰任何状态 —— 它不解说"正在部署"，
+   * 只是让链路看起来是活的。真部署进度仍然由 SSE 驱动的 progress 表达。
+   */
+  const [wave, setWave] = useState<{ active: string | null; seq: number }>({
+    active: null,
+    seq: 0,
+  });
+  /** 光球的两个 SVG 元素（由 rAF 直接改属性，不走 React 状态） */
+  const waveHaloRef = useRef<SVGCircleElement>(null);
+  const waveCoreRef = useRef<SVGCircleElement>(null);
+  /**
+   * 每列（发布阶段）**第一个**环境 —— 波次按这个顺序点亮。
+   *
+   * ⚠️ 必须和 renderChain 里连线用的 `groups[i][0]` 是同一个口径。
+   * 之前这里用 Map 另算了一遍，结果连线连的是上排（aliyun），
+   * 波次却点亮了下排（gcp）—— 光球从上排飞过、点亮的却是下面那个节点。
+   */
+  const waveSeq = useMemo(
+    // 直接复用渲染用的同一份分组（`groupByStage`），取每列第一个。
+    // 之前这里自己用 Map 重算了一遍，两套顺序不一致 ——
+    // 连线连的是上排（aliyun），波次却点亮下排（gcp），光球和亮点完全错位。
+    () => groupByStage(envList).map((g) => g[0]?.key).filter(Boolean),
+    [envList],
+  );
+  const waveSeqKey = waveSeq.join(',');
+
+  useEffect(() => {
+    if (!waveSeqKey) return;
+    let cancelled = false;
+    const seq = waveSeqKey.split(',');
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    /** 原型 travel()：一段 1.15s，rAF 线性推进（匀速），两端淡出 */
+    const FLY_MS = 1150;
+
+    const travel = (linkIdx: number) =>
+      new Promise<void>((resolve) => {
+        const path = document.querySelector<SVGPathElement>(
+          `.yn-topo__links-layer path[data-link-path="${linkIdx}"]`,
+        );
+        const halo = waveHaloRef.current;
+        const core = waveCoreRef.current;
+        if (!path || !halo || !core) return resolve();
+        const len = path.getTotalLength();
+        const t0 = performance.now();
+
+        const step = (now: number) => {
+          // 线性 p：匀速。这里**不要**改缓动，原型就是 (now-t0)/ms
+          const p = Math.min(1, (now - t0) / FLY_MS);
+          const pt = path.getPointAtLength(len * p);
+          const a = Math.sin(Math.PI * p) * 0.95; // 两端淡出
+          halo.setAttribute('cx', String(pt.x));
+          halo.setAttribute('cy', String(pt.y));
+          halo.setAttribute('opacity', (a * 0.9).toFixed(2));
+          core.setAttribute('cx', String(pt.x));
+          core.setAttribute('cy', String(pt.y));
+          core.setAttribute('opacity', a.toFixed(2));
+          if (p < 1) {
+            // eslint-disable-next-line @typescript-eslint/no-use-before-define
+            raf = requestAnimationFrame(step);
+          } else {
+            halo.setAttribute('opacity', '0');
+            core.setAttribute('opacity', '0');
+            resolve();
+          }
+        };
+        let raf = requestAnimationFrame(step);
+      });
+
+    (async () => {
+      await sleep(1200);
+      while (!cancelled) {
+        for (let i = 0; i < seq.length; i++) {
+          if (cancelled) return;
+          // 点亮 → 停 1s → 飞下一段（原型顺序就是"先亮再飞"）
+          setWave((w) => ({ active: seq[i], seq: w.seq + 1 }));
+          await sleep(1000);
+          if (cancelled) return;
+          if (i < seq.length - 1) await travel(i);
+        }
+        if (cancelled) return;
+        await sleep(1500);
+        if (cancelled) return;
+        setWave((w) => ({ active: null, seq: w.seq + 1 }));
+        await sleep(2400);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      waveHaloRef.current?.setAttribute('opacity', '0');
+      waveCoreRef.current?.setAttribute('opacity', '0');
+      setWave((w) => ({ active: null, seq: w.seq + 1 }));
+    };
+  }, [waveSeqKey]);
+
+  /**
+   * 连线上的常驻流动光点。
+   *
+   * 原型是 3 颗白点沿同一条曲线匀速漂移，2.4s 一圈、相位各错 1/3，
+   * 到两端时透明度和半径同时收敛 —— 所以看着是"光珠从 A 滚到 B"而不是硬切。
+   * 用 rAF 直接改 SVG 属性，不走 React 状态（每帧 setState 会拖垮整页）。
+   */
+  useEffect(() => {
+    const svg = document.querySelector<SVGSVGElement>('.yn-topo__links-layer');
+    if (!svg) return;
+    const paths = Array.from(svg.querySelectorAll<SVGPathElement>('path[data-link-path]'));
+    const dots = Array.from(svg.querySelectorAll<SVGCircleElement>('circle[data-flow-dot]'));
+    if (!paths.length || !dots.length) return;
+
+    // ⚠️ 用**序号**建索引，不要用数组下标：data-flow-dot 记的是连线的 i（1、2…），
+    // 而 querySelectorAll 的下标是 0、1 —— 直接 paths[li] 会让第二条线之后全部落空，
+    // 表现为"第一条线有光珠、后面几条不动"。
+    const pathByI = new Map<number, { el: SVGPathElement; len: number }>();
+    paths.forEach((p) => {
+      const i = Number(p.dataset.linkPath);
+      pathByI.set(i, { el: p, len: p.getTotalLength() });
+    });
+    let raf = 0;
+    const t0 = performance.now();
+    const PERIOD = 2400;
+
+    const tick = (now: number) => {
+      const t = now - t0;
+      dots.forEach((d) => {
+        const li = Number(d.dataset.flowDot);
+        const k = Number(d.dataset.phase);
+        const entry = pathByI.get(li);
+        if (!entry || !entry.len) return;
+        const path = entry.el;
+        const len = entry.len;
+        const p = ((t / PERIOD + k / 3) % 1 + 1) % 1;
+        const pt = path.getPointAtLength(len * p);
+        const fade = Math.sin(Math.PI * p);
+        d.setAttribute('cx', pt.x.toFixed(1));
+        d.setAttribute('cy', pt.y.toFixed(1));
+        d.setAttribute('opacity', (fade * 0.95).toFixed(2));
+        d.setAttribute('r', (2.2 + fade * 0.9).toFixed(2));
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [envList.length, projectKey, waveSeqKey]);
+
+  const sceneRef = useRef<HTMLDivElement>(null);
+  const resetParallax = () => {
+    const el = sceneRef.current;
+    if (!el) return;
+    el.style.setProperty('--par-x', '0');
+    el.style.setProperty('--par-y', '0');
+  };
+  const onSceneMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = sceneRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    el.style.setProperty('--par-x', String(((e.clientX - r.left) / r.width - 0.5) * 2));
+    el.style.setProperty('--par-y', String(((e.clientY - r.top) / r.height - 0.5) * 2));
+  };
+  const [sceneScale, setSceneScale] = useState(1);
+  useEffect(() => {
+    const fit = () => {
+      const avail = window.innerWidth - CANVAS_CHROME;
+      // 下限 0.62：再小 13px 的正文就成 8px，等于看不清
+      // 上限 0.82：用户确认过的尺寸（0.75 太小，看着"缩了一圈"）。
+      setSceneScale(Math.max(0.5, Math.min(0.82, avail / SCENE_W)));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [SCENE_W]);
+
   const renderChain = (envs: Environment[]) => {
     const groups = groupByStageOrder(envs);
-    let nodeIndex = 0;
+    if (!groups.length) return null;
+
+    const maxRows = Math.max(...groups.map((g) => g.length));
+    const sceneH = ROW_Y0 + (maxRows - 1) * ROW_GAP + 230;
+
+    /** 列位置：1 列居中，多列从 188 起按固定间距排（间距见外层 COL_GAP） */
+    const colX = (i: number) => (colCount <= 1 ? SCENE_W / 2 : 188 + i * COL_GAP);
+    const rowY = (r: number) => ROW_Y0 + r * ROW_GAP;
+
+    // 等距网格：两个方向的斜线各画一组，用遮罩在边缘淡出
+    const floorLines: React.ReactNode[] = [];
+    const step = 54;
+    const slope = 0.5;
+    for (let c = -sceneH; c <= SCENE_W + sceneH; c += step) {
+      floorLines.push(<line key={`fa${c}`} x1={0} y1={c} x2={SCENE_W} y2={c + SCENE_W * slope} />);
+      floorLines.push(<line key={`fb${c}`} x1={0} y1={c} x2={SCENE_W} y2={c - SCENE_W * slope} />);
+    }
+
+    // 阶段之间的连线：连两列的第一行（原型也是只连上排）
+    const links: { ax: number; bx: number; y: number; gate: string; active: boolean; i: number; d: string }[] = [];
+    for (let i = 1; i < groups.length; i++) {
+      const head = groups[i][0];
+      const ax = colX(i - 1);
+      const bx = colX(i);
+      const y = rowY(0);
+      const sx = ax + 100;
+      const ex = bx - 100;
+      links.push({
+        ax,
+        bx,
+        y,
+        gate: gateOf(head),
+        active: groups[i].some((e) => isDeployed(nodeOf(e.key))),
+        i,
+        d: `M ${sx} ${y} C ${sx + 70} ${y - 3}, ${ex - 70} ${y + 3}, ${ex} ${y}`,
+      });
+    }
+
     return (
-      <div className="yn-topo__chain">
-        {groups.map((group, gi) => {
-          // 箭头属于"阶段之间"，门禁/颜色取该阶段的代表环境（组内第一个）；
-          // 是否点亮取组内**任一**环境已部署 —— 一个阶段里只要有一个发上去了，
-          // 这条阶段推进就是发生过的。
-          const head = group[0];
-          const active = group.some((e) => isDeployed(nodeOf(e.key)));
-          return (
-            <React.Fragment key={`stage-${stageOf(head).order}-${gi}`}>
-              {gi > 0 ? (
-                <TopoLink gate={gateOf(head)} color={stageOf(head).color} active={active} index={gi} />
-              ) : null}
-              <div className="yn-topo__stage-group">
-                {group.map((env) => renderNode(env, nodeIndex++))}
-              </div>
-            </React.Fragment>
-          );
-        })}
+      <div className="yn-topo__scene-outer" style={{ height: sceneH * sceneScale }}>
+        <div
+          ref={sceneRef}
+          onMouseMove={onSceneMouseMove}
+          onMouseLeave={resetParallax}
+          className="yn-topo__scene"
+          style={{ width: SCENE_W, height: sceneH, transform: `scale(${sceneScale})` }}
+        >
+          <div className="yn-topo__glow g1" />
+          <div className="yn-topo__glow g2" />
+
+          <svg className="yn-topo__floor" width={SCENE_W} height={sceneH} aria-hidden="true">
+            <g stroke="#e2ebf7" strokeWidth={1}>
+              {floorLines}
+            </g>
+          </svg>
+
+          {/* 连线：三层（光晕 / 渐变主线 / 流动虚线）+ 起点终点圆点与箭头 */}
+          <svg className="yn-topo__links-layer" width={SCENE_W} height={sceneH}>
+            <defs>
+              <linearGradient id="yn-link-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2={SCENE_W} y2="0">
+                <stop offset="0%" stopColor="#34d399" />
+                <stop offset="45%" stopColor="#38bdf8" />
+                <stop offset="100%" stopColor="#2563eb" />
+              </linearGradient>
+              {/* 光球外圈：原型用 feGaussianBlur 3 模糊纯色圆，而不是径向渐变 */}
+              <filter id="yn-link-blur" x="-20%" y="-200%" width="140%" height="500%">
+                <feGaussianBlur stdDeviation="4" />
+              </filter>
+              <filter id="yn-wave-blur" x="-40%" y="-200%" width="180%" height="500%">
+                <feGaussianBlur stdDeviation="3" />
+              </filter>
+              <filter id="yn-dot-glow" x="-300%" y="-300%" width="700%" height="700%">
+                <feGaussianBlur stdDeviation="2.4" result="b" />
+                <feMerge>
+                  <feMergeNode in="b" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+            {links.map((l, idx) => {
+              const sx = l.ax + 100;
+              const ex = l.bx - 100;
+              const d = `M ${sx} ${l.y} C ${sx + 70} ${l.y - 3}, ${ex - 70} ${l.y + 3}, ${ex} ${l.y}`;
+              // 未激活的链路（下游环境还没部署）压到 0.65 而不是 0.4：
+              // 0.4 时底下的 2.4px 实线几乎看不见，箭头也发灰，整条线像"断了"。
+              // 原型三条线一样亮，这里只留一点差异。
+              return (
+                <g key={`lk${l.i}`} opacity={l.active ? 1 : 0.65}>
+                  {/* 光带：原型 .link-glow = 10px 宽 #93c5fd + 0.16 透明 + blur(4) */}
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke="#93c5fd"
+                    strokeWidth={10}
+                    opacity={0.16}
+                    strokeLinecap="round"
+                    filter="url(#yn-link-blur)"
+                  />
+                  {/* 底：渐变实线 2.4（原型 .link-base） */}
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke="url(#yn-link-grad)"
+                    strokeWidth={2.4}
+                    strokeLinecap="round"
+                    /* ⚠️ 用数组下标 idx，不是 l.i —— l.i 从 1 开始（连线序号），
+                       而 travel(i) 传的是 0 起的分段号，错位会让第一段直接跳过 */
+                    data-link-path={idx}
+                  />
+                  {/*
+                    流动段：原型 .link-flow 用的是**同一条渐变** + 3.2 宽 + dasharray「5 15」，
+                    不是白色细虚线 —— 这才是截图里那种"一串渐变胶囊在爬"的效果。
+                    之前我做成 1.8px 白虚线，整条线看着发灰、发虚。
+                  */}
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke="url(#yn-link-grad)"
+                    strokeWidth={3.2}
+                    strokeLinecap="round"
+                    strokeDasharray="5 15"
+                    opacity={0.9}
+                    className="yn-topo__link-flow"
+                  />
+                  {/* 常驻流动光点：每条连线 3 颗，2.4s 一圈、相位错开 —— 位置由 rAF 驱动 */}
+                  {[0, 1, 2].map((k) => (
+                    <circle
+                      key={`fd${l.i}-${k}`}
+                      r={3}
+                      fill="#ffffff"
+                      opacity={0}
+                      filter="url(#yn-dot-glow)"
+                      data-flow-dot={l.i}
+                      data-phase={k}
+                    />
+                  ))}
+                  <circle cx={sx} cy={l.y} r={4} fill="#34d399" />
+                  <circle cx={sx} cy={l.y} r={7.5} fill="#34d399" opacity={0.16} />
+                  {/* 箭头：原型是 9×10 实心三角 + 末端 r=3.4 圆点，两点合起来才像"飞镖" */}
+                  <polygon points={`${ex},${l.y} ${ex - 9},${l.y - 5} ${ex - 9},${l.y + 5}`} fill="#2563eb" />
+                  <circle cx={ex} cy={l.y} r={3.4} fill="#2563eb" />
+                </g>
+              );
+            })}
+          {/*
+            波次光球 —— 尺寸与运动**逐字对着原型**（app.js renderLinks / travel）：
+
+              <circle id="halo"  r="14"  fill="#60a5fa" filter="blur(3)"/>
+              <circle id="core"  r="4.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+
+            之前的版本把 core 做成 r=19（直径是原型 4 倍多），还用 animateMotion
+            逐段重建、段间加了停顿 —— 所以又大又不匀速（2026-12-08 用户指出）。
+            现在由 rAF 线性驱动，位置和透明度都直接改属性，和原型一致。
+
+            ⚠️ 必须画在 svg 内部：写在 </svg> 之后会被当成 HTML 未知标签，根本不渲染。
+          */}
+          <circle ref={waveHaloRef} r={14} fill="#60a5fa" filter="url(#yn-wave-blur)" opacity="0" className="yn-topo__wave-halo" />
+          <circle
+            ref={waveCoreRef}
+            r={4.6}
+            fill="#ffffff"
+            stroke="#2563eb"
+            strokeWidth={2}
+            opacity="0"
+            className="yn-topo__wave-dot"
+          />
+          </svg>
+
+          {/* 连线上的「需审批 / 直接发布」标签已按用户要求去掉（2026-12-08）。
+              gate 值仍保留在 links 里，若以后要恢复，加回这段即可。 */}
+
+          {/* 节点：外层只负责定位到 (列, 行)，节点自己是 0×0 的中心点容器。
+              整层包一个 div，鼠标移动时与网格反向位移（视差）。 */}
+          <div className="yn-topo__nodes-layer">
+            {groups.map((group, gi) =>
+              group.map((env, ri) => (
+                <div key={env.key} style={{ position: 'absolute', left: colX(gi), top: rowY(ri) }}>
+                  {renderNode(env, gi * 10 + ri)}
+                </div>
+              )),
+            )}
+          </div>
+        </div>
       </div>
     );
   };
