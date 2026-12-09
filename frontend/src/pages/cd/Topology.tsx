@@ -1264,7 +1264,7 @@ const Topology: React.FC = () => {
     const travel = (linkIdx: number) =>
       new Promise<void>((resolve) => {
         const path = document.querySelector<SVGPathElement>(
-          `.yn-topo__links-layer path[data-link-path="${linkIdx}"]`,
+          `.yn-topo__links-layer path[data-wave-path="${linkIdx}"]`,
         );
         const halo = waveHaloRef.current;
         const core = waveCoreRef.current;
@@ -1322,54 +1322,8 @@ const Topology: React.FC = () => {
     };
   }, [waveSeqKey]);
 
-  /**
-   * 连线上的常驻流动光点。
-   *
-   * 原型是 3 颗白点沿同一条曲线匀速漂移，2.4s 一圈、相位各错 1/3，
-   * 到两端时透明度和半径同时收敛 —— 所以看着是"光珠从 A 滚到 B"而不是硬切。
-   * 用 rAF 直接改 SVG 属性，不走 React 状态（每帧 setState 会拖垮整页）。
-   */
-  useEffect(() => {
-    const svg = document.querySelector<SVGSVGElement>('.yn-topo__links-layer');
-    if (!svg) return;
-    const paths = Array.from(svg.querySelectorAll<SVGPathElement>('path[data-link-path]'));
-    const dots = Array.from(svg.querySelectorAll<SVGCircleElement>('circle[data-flow-dot]'));
-    if (!paths.length || !dots.length) return;
-
-    // ⚠️ 用**序号**建索引，不要用数组下标：data-flow-dot 记的是连线的 i（1、2…），
-    // 而 querySelectorAll 的下标是 0、1 —— 直接 paths[li] 会让第二条线之后全部落空，
-    // 表现为"第一条线有光珠、后面几条不动"。
-    const pathByI = new Map<number, { el: SVGPathElement; len: number }>();
-    paths.forEach((p) => {
-      const i = Number(p.dataset.linkPath);
-      pathByI.set(i, { el: p, len: p.getTotalLength() });
-    });
-    let raf = 0;
-    const t0 = performance.now();
-    const PERIOD = 2400;
-
-    const tick = (now: number) => {
-      const t = now - t0;
-      dots.forEach((d) => {
-        const li = Number(d.dataset.flowDot);
-        const k = Number(d.dataset.phase);
-        const entry = pathByI.get(li);
-        if (!entry || !entry.len) return;
-        const path = entry.el;
-        const len = entry.len;
-        const p = ((t / PERIOD + k / 3) % 1 + 1) % 1;
-        const pt = path.getPointAtLength(len * p);
-        const fade = Math.sin(Math.PI * p);
-        d.setAttribute('cx', pt.x.toFixed(1));
-        d.setAttribute('cy', pt.y.toFixed(1));
-        d.setAttribute('opacity', (fade * 0.95).toFixed(2));
-        d.setAttribute('r', (2.2 + fade * 0.9).toFixed(2));
-      });
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [envList.length, projectKey, waveSeqKey]);
+  // 连线上的「常驻流动光点」已按用户要求删除（2026-12-09）：
+  // 连线现在是一条**静态**直线，不跑光珠。
 
   const sceneRef = useRef<HTMLDivElement>(null);
   const resetParallax = () => {
@@ -1442,23 +1396,35 @@ const Topology: React.FC = () => {
     // （纯 CSS，铺满容器）。原因：画在场景内部时，场景比容器窄，右侧整片是白的。
 
     // 阶段之间的连线：连两列的第一行（原型也是只连上排）
-    const links: { ax: number; bx: number; y: number; gate: string; active: boolean; i: number; d: string }[] = [];
+    /**
+     * 连线：**每一行都连**，不只是第一行。
+     *
+     * 之前只连 `groups[i][0]`（每列第一个），所以同一阶段里上下堆叠的
+     * 第二行（gcp 那两个）之间没有线，看着像两个孤岛（2026-12-09 用户指出）。
+     *
+     * seg  = 第几段（0 起），row = 第几行 —— 波次光球只走上排，
+     * 靠 data-wave-path={seg} 精确找 path，不会因为多了下排而错位。
+     */
+    const links: { ax: number; bx: number; y: number; seg: number; row: number; active: boolean; d: string }[] = [];
     for (let i = 1; i < groups.length; i++) {
-      const head = groups[i][0];
       const ax = colX(i - 1);
       const bx = colX(i);
-      const y = rowY(0);
       const sx = ax + 100;
       const ex = bx - 100;
-      links.push({
-        ax,
-        bx,
-        y,
-        gate: gateOf(head),
-        active: groups[i].some((e) => isDeployed(nodeOf(e.key))),
-        i,
-        d: `M ${sx} ${y} C ${sx + 70} ${y - 3}, ${ex - 70} ${y + 3}, ${ex} ${y}`,
-      });
+      // 两列在同一行都有节点才连（列高度不同时不会连到空气里）
+      const rows = Math.min(groups[i - 1].length, groups[i].length);
+      for (let r = 0; r < rows; r++) {
+        const y = rowY(r);
+        links.push({
+          ax,
+          bx,
+          y,
+          seg: i - 1,
+          row: r,
+          active: isDeployed(nodeOf(groups[i][r].key)),
+          d: `M ${sx} ${y} L ${ex} ${y}`,
+        });
+      }
     }
 
     return (
@@ -1516,61 +1482,23 @@ const Topology: React.FC = () => {
               // 未激活的链路（下游环境还没部署）压到 0.65 而不是 0.4：
               // 0.4 时底下的 2.4px 实线几乎看不见，箭头也发灰，整条线像"断了"。
               // 原型三条线一样亮，这里只留一点差异。
+              // 细虚线（2026-12-09 最终版）：
+              // 实线太重、纯空又太散，折中成 1.5px 的静态虚线，只做"连得上"的暗示。
+              // **不要加动画**（用户明确要求连线静态）；也不要加回箭头与起点圆点。
+              // 这条 path 同时是波次光球的轨道（getPointAtLength 不受 dash 影响）。
               return (
-                <g key={`lk${l.i}`} opacity={l.active ? 1 : 0.65}>
-                  {/* 光带：原型 .link-glow = 10px 宽 #93c5fd + 0.16 透明 + blur(4) */}
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke="#93c5fd"
-                    strokeWidth={10}
-                    opacity={0.16}
-                    strokeLinecap="round"
-                    filter="url(#yn-link-blur)"
-                  />
-                  {/* 底：渐变实线 2.4（原型 .link-base） */}
+                <g key={`lk${idx}`} opacity={l.active ? 1 : 0.6}>
                   <path
                     d={d}
                     fill="none"
                     stroke="url(#yn-link-grad)"
-                    strokeWidth={2.4}
+                    strokeWidth={1.5}
+                    strokeDasharray="4 6"
                     strokeLinecap="round"
-                    /* ⚠️ 用数组下标 idx，不是 l.i —— l.i 从 1 开始（连线序号），
-                       而 travel(i) 传的是 0 起的分段号，错位会让第一段直接跳过 */
                     data-link-path={idx}
+                    /* 只有上排的线能被波次光球使用 */
+                    data-wave-path={l.row === 0 ? l.seg : undefined}
                   />
-                  {/*
-                    流动段：原型 .link-flow 用的是**同一条渐变** + 3.2 宽 + dasharray「5 15」，
-                    不是白色细虚线 —— 这才是截图里那种"一串渐变胶囊在爬"的效果。
-                    之前我做成 1.8px 白虚线，整条线看着发灰、发虚。
-                  */}
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke="url(#yn-link-grad)"
-                    strokeWidth={3.2}
-                    strokeLinecap="round"
-                    strokeDasharray="5 15"
-                    opacity={0.9}
-                    className="yn-topo__link-flow"
-                  />
-                  {/* 常驻流动光点：每条连线 3 颗，2.4s 一圈、相位错开 —— 位置由 rAF 驱动 */}
-                  {[0, 1, 2].map((k) => (
-                    <circle
-                      key={`fd${l.i}-${k}`}
-                      r={3}
-                      fill="#ffffff"
-                      opacity={0}
-                      filter="url(#yn-dot-glow)"
-                      data-flow-dot={l.i}
-                      data-phase={k}
-                    />
-                  ))}
-                  <circle cx={sx} cy={l.y} r={4} fill="#34d399" />
-                  <circle cx={sx} cy={l.y} r={7.5} fill="#34d399" opacity={0.16} />
-                  {/* 箭头：原型是 9×10 实心三角 + 末端 r=3.4 圆点，两点合起来才像"飞镖" */}
-                  <polygon points={`${ex},${l.y} ${ex - 9},${l.y - 5} ${ex - 9},${l.y + 5}`} fill="#2563eb" />
-                  <circle cx={ex} cy={l.y} r={3.4} fill="#2563eb" />
                 </g>
               );
             })}
