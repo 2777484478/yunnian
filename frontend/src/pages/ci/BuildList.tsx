@@ -41,6 +41,7 @@ import { useAutoRefresh, useAutoRefreshPref } from '@/hooks/useAutoRefresh';
 import { useJobLogs } from '@/hooks/useJobLogs';
 import { humanDuration } from '@/utils/format';
 import type { BuildRecord, BuildStatus, ProjectType } from '@/types';
+import { copyText } from '@/utils/clipboard';
 
 const { Text } = Typography;
 
@@ -572,10 +573,10 @@ const BuildList: React.FC = () => {
               size="small"
               icon={<CopyOutlined />}
               onClick={() => {
-                navigator.clipboard?.writeText(
-                  logLines.map((l) => `${(l.ts || '').slice(11, 19)}  ${l.line}`).join('\n'),
-                );
-                message.success('日志已复制');
+                void copyText(logLines.map((l) => `${(l.ts || '').slice(11, 19)}  ${l.line}`).join('\n'),).then((ok) => {
+                  if (ok) message.success('日志已复制');
+                  else message.error('复制失败，请手动选中文本复制');
+                });
               }}
             >
               复制日志

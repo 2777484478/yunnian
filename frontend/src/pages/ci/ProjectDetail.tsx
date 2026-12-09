@@ -37,6 +37,7 @@ import { canViewK8sResources } from '@/auth';
 import { humanDuration, humanSize } from '@/utils/format';
 import { liveFallbackText, liveReplicaTotal, liveState, liveStatusWord } from '@/utils/live';
 import type { BuildRecord, EnvService, ImageRecord } from '@/types';
+import { copyText } from '@/utils/clipboard';
 
 const { Text } = Typography;
 
@@ -253,8 +254,10 @@ const ProjectDetail: React.FC = () => {
             icon={<CopyOutlined />}
             style={{ paddingInline: 4 }}
             onClick={() => {
-              navigator.clipboard?.writeText(r.image);
-              message.success('镜像地址已复制');
+              void copyText(r.image).then((ok) => {
+                if (ok) message.success('镜像地址已复制');
+                else message.error('复制失败，请手动选中文本复制');
+              });
             }}
           >
             复制地址
@@ -342,8 +345,10 @@ const ProjectDetail: React.FC = () => {
                         type="text"
                         icon={<CopyOutlined />}
                         onClick={() => {
-                          navigator.clipboard?.writeText(last.image);
-                          message.success('镜像地址已复制');
+                          void copyText(last.image).then((ok) => {
+                            if (ok) message.success('镜像地址已复制');
+                            else message.error('复制失败，请手动选中文本复制');
+                          });
                         }}
                       />
                     </Tooltip>
@@ -356,8 +361,10 @@ const ProjectDetail: React.FC = () => {
                       size="small"
                       icon={<CopyOutlined />}
                       onClick={() => {
-                        navigator.clipboard?.writeText(`docker pull ${last.image}`);
-                        message.success('已复制 docker pull 命令');
+                        void copyText(`docker pull ${last.image}`).then((ok) => {
+                          if (ok) message.success('已复制 docker pull 命令');
+                          else message.error('复制失败，请手动选中文本复制');
+                        });
                       }}
                     >
                       docker pull
@@ -431,8 +438,10 @@ const ProjectDetail: React.FC = () => {
                                   size="small"
                                   icon={<CopyOutlined />}
                                   onClick={() => {
-                                    navigator.clipboard?.writeText(project.gitUrl);
-                                    message.success('仓库地址已复制');
+                                    void copyText(project.gitUrl).then((ok) => {
+                                      if (ok) message.success('仓库地址已复制');
+                                      else message.error('复制失败，请手动选中文本复制');
+                                    });
                                   }}
                                 />
                               </Tooltip>

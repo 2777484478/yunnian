@@ -8,6 +8,7 @@ import {
   VerticalAlignBottomOutlined,
 } from '@ant-design/icons';
 import type { LogLineRecord } from '@/types';
+import { copyText } from '@/utils/clipboard';
 
 const { Text } = Typography;
 
@@ -240,8 +241,10 @@ export const LogPanel: React.FC<LogPanelProps> = ({
               style={{ color: '#b5bac4' }}
               icon={<CopyOutlined />}
               onClick={() => {
-                navigator.clipboard?.writeText(plainText);
-                message.success('日志已复制到剪贴板');
+                void copyText(plainText).then((ok) => {
+                  if (ok) message.success('日志已复制到剪贴板');
+                  else message.error('复制失败，请手动选中文本复制');
+                });
               }}
             />
           </Tooltip>

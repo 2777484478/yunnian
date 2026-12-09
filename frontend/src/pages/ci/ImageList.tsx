@@ -10,6 +10,7 @@ import { useApi } from '@/hooks/useApi';
 import { humanSize } from '@/utils/format';
 import type { Environment, ImageRecord } from '@/types';
 import HarborImages from './HarborImages';
+import { copyText } from '@/utils/clipboard';
 
 const { Text } = Typography;
 
@@ -74,8 +75,10 @@ const ImageList: React.FC = () => {
   const deployedCount = images.filter((i) => (i.deployedEnvs?.length ?? 0) > 0).length;
 
   const copyImage = (r: ImageRecord) => {
-    navigator.clipboard?.writeText(r.image);
-    message.success('已复制镜像地址');
+    void copyText(r.image).then((ok) => {
+      if (ok) message.success('已复制镜像地址');
+      else message.error('复制失败，请手动选中文本复制');
+    });
   };
 
   const cleanup = async (r: ImageRecord) => {

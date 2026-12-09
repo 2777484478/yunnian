@@ -29,6 +29,7 @@ import { environmentApi } from '@/api/cd';
 import type { ManifestImportResult, ProjectManifest } from '@/types';
 import { hasPerm } from '@/auth';
 import { useApi } from '@/hooks/useApi';
+import { copyText } from '@/utils/clipboard';
 
 const { Text } = Typography;
 
@@ -274,12 +275,10 @@ const ProjectManifests: React.FC<{ projectKey: string }> = ({ projectKey }) => {
   };
 
   const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      message.success('已复制');
-    } catch {
-      message.warning('浏览器不允许复制，请手动选中');
-    }
+    // 走 copyText：http 下 navigator.clipboard 是 undefined，
+    // 直接调会抛 TypeError 而不是"浏览器不允许"
+    if (await copyText(text)) message.success('已复制');
+    else message.warning('浏览器不允许复制，请手动选中');
   };
 
   const columns = [

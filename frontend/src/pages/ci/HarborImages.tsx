@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { CopyOutlined, ReloadOutlined } from '@ant-design/icons';
 import { SectionCard } from '@/components/ui';
@@ -7,6 +7,7 @@ import { imageApi, projectApi } from '@/api';
 import type { HarborTagRow } from '@/api/ci';
 import { useApi } from '@/hooks/useApi';
 import { ago, fmt, humanSize } from '@/utils/format';
+import { copyText } from '@/utils/clipboard';
 
 const { Text } = Typography;
 
@@ -190,7 +191,12 @@ const HarborImages: React.FC = () => {
           size="small"
           type="text"
           icon={<CopyOutlined />}
-          onClick={() => navigator.clipboard?.writeText(`${address}:${r.tag}`)}
+          onClick={async () => {
+            // 必须走 copyText：http 下 navigator.clipboard 不存在（见 utils/clipboard.ts）
+            const ok = await copyText(`${address}:${r.tag}`);
+            if (ok) message.success('已复制镜像地址');
+            else message.error('复制失败，请手动选中地址复制');
+          }}
         >
           复制
         </Button>

@@ -75,6 +75,7 @@ import { useApi } from '@/hooks/useApi';
 import { useAutoRefresh, useAutoRefreshPref } from '@/hooks/useAutoRefresh';
 import { useLogStream } from '@/hooks/useLogStream';
 import { cores, gib, humanDuration, k8sAge, pad2 } from '@/utils/format';
+import { copyText } from '@/utils/clipboard';
 import type {
   DeployRecord,
   DeployVersion,
@@ -2128,8 +2129,10 @@ const EnvironmentDetail: React.FC = () => {
                   icon={<CloudDownloadOutlined />}
                   disabled={!podLogs.lines.length}
                   onClick={() => {
-                    navigator.clipboard?.writeText(podLogs.lines.map((l) => `${(l.ts || '').slice(11, 19)}  ${l.line}`).join('\n'));
-                    message.success('日志已复制到剪贴板');
+                    void copyText(podLogs.lines.map((l) => `${(l.ts || '').slice(11, 19)}  ${l.line}`).join('\n')).then((ok) => {
+                      if (ok) message.success('日志已复制到剪贴板');
+                      else message.error('复制失败，请手动选中文本复制');
+                    });
                   }}
                 >
                   复制
