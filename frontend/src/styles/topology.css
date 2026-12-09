@@ -1353,8 +1353,44 @@
   overflow: hidden;
 }
 
+/* 光晕：铺满**整个容器**，不跟着场景缩放。
+   之前画在场景内部，场景宽 1048（屏幕 859）而容器 1000+ —— 右侧整片纯白，
+   用户看到的就是"右边太空、也没有淡蓝色"（2026-12-09）。 */
+.yn-topo__scene-outer::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 560px 400px at 28% 42%, rgba(147, 197, 253, 0.34), transparent 68%),
+    radial-gradient(ellipse 520px 380px at 72% 26%, rgba(191, 219, 254, 0.42), transparent 70%),
+    radial-gradient(ellipse 980px 560px at 50% 50%, rgba(219, 234, 254, 0.5), transparent 76%);
+}
+
+/* 等距网格：CSS 斜线（26.565° = atan 0.5，和原来的 SVG 斜率一致），
+   铺满容器；边缘用径向遮罩淡出。 */
+.yn-topo__scene-outer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background-image:
+    repeating-linear-gradient(26.565deg, #e2ebf7 0 1px, transparent 1px 54px),
+    repeating-linear-gradient(-26.565deg, #e2ebf7 0 1px, transparent 1px 54px);
+  /* 遮罩中心放在 50%，半径放大 —— 原来 42%/80% 让右侧 1/3 直接被遮没，
+     用户看到的就是"右边空白"。现在整片容器都有网格，只在最外缘淡出。 */
+  -webkit-mask-image: radial-gradient(ellipse 96% 84% at 50% 50%, #000 46%, transparent 96%);
+  mask-image: radial-gradient(ellipse 96% 84% at 50% 50%, #000 46%, transparent 96%);
+  transform: translate(calc(var(--par-x, 0) * 4px), calc(var(--par-y, 0) * 3px));
+  transition: transform 0.25s ease-out;
+}
+
 .yn-topo__scene {
   position: relative;
+  /* 压在光晕(0)与网格(1)之上 */
+  z-index: 2;
   transform-origin: top left;
   will-change: transform;
 }
@@ -1510,15 +1546,11 @@
   transition: transform 0.25s ease-out;
 }
 
-.yn-topo__floor {
-  transition: transform 0.25s ease-out;
-}
+
 
 /* 视差：网格往一个方向、节点往反方向，两者不同步才有空间层次。
    --par-x / --par-y 由 Topology.tsx 在 mousemove 里写到 .yn-topo__scene 上。 */
-.yn-topo__scene .yn-topo__floor {
-  transform: translate(calc(var(--par-x, 0) * 4px), calc(var(--par-y, 0) * 3px));
-}
+
 
 .yn-topo__scene .yn-topo__nodes-layer {
   transform: translate(calc(var(--par-x, 0) * -2.5px), calc(var(--par-y, 0) * -2px));

@@ -245,10 +245,8 @@ export const TopoNode: React.FC<TopoNodeProps> = ({
           <span className="yn-pad__icon-shadow" aria-hidden="true" />
         </div>
 
-          {/* ----------------------------------------- 就绪率 / 进度（替代圆环弧） */}
-          <div className="yn-meter" aria-hidden="true">
-            <span style={{ width: `${percent}%`, background: hollow ? 'transparent' : st.solid }} />
-          </div>
+          {/* 圆台下方那条就绪率横线已按用户要求去掉（2026-12-09）。
+              就绪数仍在卡片里（「运行正常 1/1」），部署进度条也还在卡片内。 */}
           </div>
         </div>
       </div>

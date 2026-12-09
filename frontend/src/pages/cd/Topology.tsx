@@ -1200,9 +1200,9 @@ const Topology: React.FC = () => {
     return Math.max(1, orders.size);
   }, [envList]);
   /**
-   * 列间距**固定 420**（卡片 232 + 两侧各 94 呼吸），场景宽度按列数算：
+   * 列间距固定 360（卡片 232 + 两侧各 64 呼吸），场景宽度按列数算：
    *
-   *   1 列 → 376      2 列 → 796      3 列 → 1216
+   *   1 列 → 376      2 列 → 736      3 列 → 1096
    *
    * ⚠️ 这里**不能**写 `max(1240, ...)`。之前有那个下限，只看到 2 个阶段
    * （比如权限受限、只有 3 个环境的账号）时，场景仍是 1240 宽，
@@ -1210,18 +1210,12 @@ const Topology: React.FC = () => {
    * 中间空出一大片（2026-12-08 用户用 chenchaoe 账号看到的就是这个）。
    * 列少就该窄，靠下面 fit() 的居中补齐左右留白。
    */
-  const COL_GAP = 420;
+  const COL_GAP = 360;
   const SCENE_W = colCount <= 1 ? 376 : 376 + (colCount - 1) * COL_GAP;
 
   /**
    * 场景整体缩放。
-   *
-   * ⚠️ 不用 canvasRef 量宽度：首屏走的是 loading 分支，canvas 还没渲染，
-   * `clientWidth` 是 0 → 直接落到最小缩放 0.55，整页字小一半（踩过一次）。
-   * 用窗口宽度减去「侧边栏 200 + 页面左右 padding 40 + canvas padding」更稳，
-   * 不依赖任何 ref 的挂载时序。
    */
-  const CANVAS_CHROME = 280;
   /**
    * 视差：网格与节点反向位移，制造"隔着一层玻璃看场景"的纵深。
    *
@@ -1394,16 +1388,44 @@ const Topology: React.FC = () => {
   };
   const [sceneScale, setSceneScale] = useState(1);
   useEffect(() => {
+    /**
+     * 按**实际容器宽度**算缩放，不再用 `window.innerWidth - 280` 估算。
+     *
+     * 估算是保守值（侧边栏 + padding 取了个上限），实测容器 1148 而估算只有
+     * 1010 —— 差 138px，场景永远差一截铺不满，右侧就空一块。
+     *
+     * 上限 0.82：**不铺满**（用户明确要过这个尺寸，铺满会显得挤、且第二行要滚动）。
+     * 精确量宽度仍然保留 —— 它保证 5 列这类宽场景能缩到刚好装下，不会溢出。
+     * 下限 0.45 兜住环境很多的情况。
+     */
     const fit = () => {
-      const avail = window.innerWidth - CANVAS_CHROME;
-      // 下限 0.5：再小 13px 的正文就成 6px，等于看不清
-      // 上限 0.82：用户确认过的尺寸（0.75 太小，看着"缩了一圈"）。
-      setSceneScale(Math.max(0.5, Math.min(0.82, avail / SCENE_W)));
+      // 每次都重新取 ref：首屏 effect 执行时容器还没挂载（环境列表没回来，
+      // renderChain 返回 null），提前捕获的 el 会一直是 null —— 缩放就停在初始值 1。
+      const node = sceneRef.current;
+      if (!node) return;
+      // 用 rect.width 而不是 clientWidth：后者可能把 padding/滚动条算进来
+      const avail = node.getBoundingClientRect().width - 24;
+      if (avail <= 0) return;
+      setSceneScale(Math.max(0.45, Math.min(0.82, avail / SCENE_W)));
     };
+
     fit();
+    // 首屏 ref 为空时用 rAF 补几次（约 20 帧），之后靠 ResizeObserver 兜底
+    let tries = 0;
+    const retry = () => {
+      fit();
+      if (tries++ < 20) requestAnimationFrame(retry);
+    };
+    requestAnimationFrame(retry);
+
+    const ro = new ResizeObserver(fit);
+    ro.observe(document.body); // body 一直存在，容器晚挂载也能被覆盖到
     window.addEventListener('resize', fit);
-    return () => window.removeEventListener('resize', fit);
-  }, [SCENE_W]);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', fit);
+    };
+  }, [SCENE_W, envList.length]);
 
   const renderChain = (envs: Environment[]) => {
     const groups = groupByStageOrder(envs);
@@ -1416,14 +1438,8 @@ const Topology: React.FC = () => {
     const colX = (i: number) => (colCount <= 1 ? SCENE_W / 2 : 188 + i * COL_GAP);
     const rowY = (r: number) => ROW_Y0 + r * ROW_GAP;
 
-    // 等距网格：两个方向的斜线各画一组，用遮罩在边缘淡出
-    const floorLines: React.ReactNode[] = [];
-    const step = 54;
-    const slope = 0.5;
-    for (let c = -sceneH; c <= SCENE_W + sceneH; c += step) {
-      floorLines.push(<line key={`fa${c}`} x1={0} y1={c} x2={SCENE_W} y2={c + SCENE_W * slope} />);
-      floorLines.push(<line key={`fb${c}`} x1={0} y1={c} x2={SCENE_W} y2={c - SCENE_W * slope} />);
-    }
+    // 等距网格与光晕已挪到 .yn-topo__scene-outer 的 ::before / ::after 上
+    // （纯 CSS，铺满容器）。原因：画在场景内部时，场景比容器窄，右侧整片是白的。
 
     // 阶段之间的连线：连两列的第一行（原型也是只连上排）
     const links: { ax: number; bx: number; y: number; gate: string; active: boolean; i: number; d: string }[] = [];
@@ -1446,26 +1462,20 @@ const Topology: React.FC = () => {
     }
 
     return (
-      <div className="yn-topo__scene-outer" style={{ height: sceneH * sceneScale }}>
+      <div
+        ref={sceneRef}
+        onMouseMove={onSceneMouseMove}
+        onMouseLeave={resetParallax}
+        className="yn-topo__scene-outer"
+        style={{ height: sceneH * sceneScale }}
+      >
         <div
-          ref={sceneRef}
-          onMouseMove={onSceneMouseMove}
-          onMouseLeave={resetParallax}
           className="yn-topo__scene"
           /* 不做水平居中 —— 链路语义是**自左向右**展开：
              1 列时第一个节点就落在左侧固定位置，右侧留白；
              之前居中会让"只有一个环境"的账号看到一节悬在画面中间。 */
           style={{ width: SCENE_W, height: sceneH, transform: `scale(${sceneScale})` }}
         >
-          <div className="yn-topo__glow g1" />
-          <div className="yn-topo__glow g2" />
-
-          <svg className="yn-topo__floor" width={SCENE_W} height={sceneH} aria-hidden="true">
-            <g stroke="#e2ebf7" strokeWidth={1}>
-              {floorLines}
-            </g>
-          </svg>
-
           {/* 连线：三层（光晕 / 渐变主线 / 流动虚线）+ 起点终点圆点与箭头 */}
           <svg className="yn-topo__links-layer" width={SCENE_W} height={sceneH}>
             <defs>
@@ -1490,9 +1500,19 @@ const Topology: React.FC = () => {
               </filter>
             </defs>
             {links.map((l, idx) => {
+              /**
+               * 端点内缩 100：圆台半径 93，所以线两端各距盘边 7px —— 贴着盘，
+               * 不留空档。线的长短完全由列间距（COL_GAP）决定：
+               * 336 - 200 = 136，两个圆台靠近后线自然变短。
+               *
+               * ⚠️ 之前把"缩短"理解成了缩线本身（内缩 122），结果是线悬在两盘中间
+               * 不贴边。用户要的是**缩图形间距**，不是缩线。
+               *
+               * 用 L（直线）而不是 C（原来有 ±3px 起伏）。光球走 getPointAtLength，直线同样适用。
+               */
               const sx = l.ax + 100;
               const ex = l.bx - 100;
-              const d = `M ${sx} ${l.y} C ${sx + 70} ${l.y - 3}, ${ex - 70} ${l.y + 3}, ${ex} ${l.y}`;
+              const d = `M ${sx} ${l.y} L ${ex} ${l.y}`;
               // 未激活的链路（下游环境还没部署）压到 0.65 而不是 0.4：
               // 0.4 时底下的 2.4px 实线几乎看不见，箭头也发灰，整条线像"断了"。
               // 原型三条线一样亮，这里只留一点差异。
