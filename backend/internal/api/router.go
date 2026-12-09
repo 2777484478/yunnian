@@ -456,14 +456,29 @@ func (h *handler) mountStatic(r *gin.Engine) {
 	// 两个路径都注册：不注册 .ico 会在每次访问时留下一条无意义的 404。
 	r.StaticFile("/favicon.ico", dir+"/favicon.ico")
 	r.StaticFile("/favicon.svg", dir+"/favicon.svg")
+	// 直接访问 /index.html 也要能拿到（有人会手打）
+	r.StaticFile("/index.html", dir+"/index.html")
+
 	r.NoRoute(func(c *gin.Context) {
-		// 单页应用：非 API 路径一律回 index.html，交给前端路由处理。
+		// ① API 前缀：返回结构化 404，前端要靠 code 判断
 		if len(c.Request.URL.Path) >= len(h.cfg.App.BasePath) &&
 			c.Request.URL.Path[:len(h.cfg.App.BasePath)] == h.cfg.App.BasePath {
 			httpx.Fail(c, notFoundPath(c.Request.URL.Path))
 			return
 		}
-		c.File(dir + "/index.html")
+
+		// ② 其余路径一律 404，**不再回 index.html**。
+		//
+		// 前端用的是 HashRouter（`/#/cd/topology`），hash 部分不会发给服务端，
+		// 所以服务端真正需要的页面入口只有 `/`（上面 StaticFile 已注册）。
+		// 之前这里对所有非 API 路径都 `c.File(index.html)`，后果：
+		//   · /auth/login、/db.sql、/.env、/backup.zip 全部返回 200 + 2.9MB HTML
+		//   · 安全扫描器因此把每一个探测都判成"命中/报错"，刷出满屏
+		//     "疑似 SQL 注入"（2026-12-09 实际发生，20+ 条全是同一份 index.html）
+		//   · 每个探测还白吐 3MB 流量
+		//
+		// 改成 404 后：不存在的路径就是不存在，语义正确、误报消失、带宽归零。
+		c.String(http.StatusNotFound, "404 page not found")
 	})
 }
 
