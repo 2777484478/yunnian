@@ -57,6 +57,11 @@ export const login = async (username: string, password: string, remember: boolea
     id: u.id,
     username: u.username,
     name: u.name,
+    // ⚠️ 头像/邮箱/手机必须带上：之前漏了这一步，头部 Avatar 的 src 一直是空，
+    // 上传头像后「头像已更新」的提示出来了，右上角仍是首字兜底圆点（2026-12-15）。
+    avatar: u.avatar ?? '',
+    email: u.email ?? '',
+    phone: u.phone ?? '',
     role: u.roleCode,
     roleName: u.roleName,
     permissions: u.permissions ?? [],
@@ -86,6 +91,9 @@ export const refreshMe = async (): Promise<SessionUser | null> => {
       id: u.id,
       username: u.username,
       name: u.name,
+      avatar: u.avatar ?? '',
+      email: u.email ?? '',
+      phone: u.phone ?? '',
       role: u.roleCode,
       roleName: u.roleName,
       permissions: u.permissions ?? [],

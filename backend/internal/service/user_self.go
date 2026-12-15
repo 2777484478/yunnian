@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,11 @@ import (
 //（否则任何人都能给自己提权）。
 type UpdateSelfInput struct {
 	Name   *string `json:"name" binding:"omitempty,max=64"`
-	Email  *string `json:"email" binding:"omitempty,max=128,email"`
+	// ⚠️ 这里**不要**写 email tag：binding 里的 omitempty 对 *string 只在 nil 时生效，
+	// 前端清空邮箱会传 ""（非 nil 指针）→ 直接报 `failed on the 'email' tag`，
+	// 用户根本没法把邮箱清空（2026-12-15 实测：「留空表示没有邮箱」却保存报错）。
+	// 格式校验改到 UpdateSelf 里，只在非空时做。
+	Email  *string `json:"email" binding:"omitempty,max=128"`
 	Phone  *string `json:"phone" binding:"omitempty,max=20"`
 	Avatar *string `json:"avatar" binding:"omitempty,max=255"`
 }
@@ -59,6 +64,9 @@ func (s *AuthService) UpdateSelf(ctx context.Context, in UpdateSelfInput, c Call
 		if email == "" {
 			updates["email"] = nil
 		} else {
+			if !validEmail(email) {
+				return nil, errs.Invalid("邮箱格式不正确")
+			}
 			var n int64
 			if err := s.db(ctx).Model(&model.User{}).
 				Where("email = ? AND id <> ?", email, u.ID).Count(&n).Error; err != nil {
@@ -189,4 +197,13 @@ func looksLikeImage(data []byte, ext string) bool {
 		return string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP"
 	}
 	return false
+}
+
+// validEmail 邮箱格式校验（空串在调用方已单独处理为清空）。
+func validEmail(s string) bool {
+	addr, err := mail.ParseAddress(s)
+	if err != nil {
+		return false
+	}
+	return addr.Address == s
 }

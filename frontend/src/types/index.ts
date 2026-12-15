@@ -707,6 +707,8 @@ export interface CurrentUser {
   username: string;
   name: string;
   email: string;
+  avatar?: string;
+  phone?: string;
   role: { code: UserRole; name: string };
   roleCode: UserRole;
   roleName: string;
