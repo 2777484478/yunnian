@@ -160,7 +160,7 @@ export const canRestartService = (): boolean => hasPerm('deploy:restart');
 
 /**
  * 环境详情「服务列表」的操作，按功能拆成独立权限点（用户 2026-11-10 拍板：
- * 环境可见范围下面再分功能勾选）。它们与发布拓扑里的同名操作共用同一批点，
+ * 环境可见范围下面再分功能勾选）。它们与版本发布里的同名操作共用同一批点，
  * 判据与后端路由逐字对应（router.go 的 /services 变更类）。
  */
 export const canRedeployService = (): boolean => hasPerm('deploy:redeploy');

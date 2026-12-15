@@ -2,7 +2,7 @@ import React from 'react';
 import { Popover } from 'antd';
 
 // ---------------------------------------------------------------------------
-// 发布拓扑 · 节点（等距 3D 圆台版）
+// 版本发布 · 节点（等距 3D 圆台版）
 //
 // 视觉取自 release-topology 原型：浮空圆台 + 立体立方体 + 悬浮信息卡。
 // **对外契约一个字段都没改**（props / STATE_STYLE / NodeState 全部原样），

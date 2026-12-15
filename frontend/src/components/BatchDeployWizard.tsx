@@ -49,10 +49,10 @@ const { Text } = Typography;
 export interface BatchDeployWizardProps {
   open: boolean;
   onClose: () => void;
-  /** 从拓扑页带入的默认环境 */
+  /** 从版本发布页带入的默认环境 */
   defaultEnvKey?: string;
   presetKeys?: string[];
-  /** 单服务发布完成（回写拓扑节点状态） */
+  /** 单服务发布完成（回写版本发布节点状态） */
   onServiceDeployed?: (envKey: string, projectKey: string, tag: string) => void;
   onCompleted?: (r: BatchResult) => void;
 }
@@ -345,7 +345,7 @@ const [batchNo, setBatchNo] = useState('');
 const [submitting, setSubmitting] = useState(false);
 const [submitted, setSubmitted] = useState<SubmittedItem[]>([]);
 const [confirmOpen, setConfirmOpen] = useState(false);
-/** 已经就"某个单发布成功"通知过父组件（拓扑节点回写）的项目，避免轮询重复回调。 */
+/** 已经就"某个单发布成功"通知过父组件（版本发布节点回写）的项目，避免轮询重复回调。 */
 const notifiedRef = useRef<Set<string>>(new Set());
 /** 是否已经报过"本批结束"，保证 onCompleted 只调一次。 */
 const finishedRef = useRef(false);
@@ -483,7 +483,7 @@ const submitAtRef = useRef(Date.now());
         });
 
         setRows(models);
-        // 勾选项里可能混着"不可发布"的（拓扑页带过来的 presetKeys、或上一步刚变成进行中）：
+        // 勾选项里可能混着"不可发布"的（版本发布页带过来的 presetKeys、或上一步刚变成进行中）：
         // 在这里剪掉，别让它们一路带到第 3 步才炸。
         const selectable = new Set(
           models.filter((m) => m.hasBuild && !m.undeployed && !m.inflight).map((m) => m.projectKey),
@@ -578,7 +578,7 @@ const submitAtRef = useRef(Date.now());
   /**
    * 链路里**前一阶段**的对比环境。
    *
-   * 用 `prevStageEnvOf`（与拓扑页同一份 `groupByStage` 行序）：
+   * 用 `prevStageEnvOf`（与版本发布页同一份 `groupByStage` 行序）：
    * 前一阶段可能并列多个环境（阿里云预生产 + gcp 预生产在同一序号），
    * 此时按**横向位置**对齐 —— 本阶段第 i 个对比前一阶段第 i 个，
    * 而不是把整条链拍平后取"上一个"（那会把同一阶段的并列环境错当成前后关系，
@@ -1245,10 +1245,10 @@ const submitAtRef = useRef(Date.now());
 
 
   /**
-   * 有单变成成功时回写拓扑页节点状态。
+   * 有单变成成功时回写版本发布页节点状态。
    *
    * ⚠️ 用 ref 去重：轮询每 4 秒看一次，同一个单会被反复读到 success，
-   * 不去重就会把父组件的回调打成轰炸（拓扑页每收到一次都要重渲染）。
+   * 不去重就会把父组件的回调打成轰炸（版本发布页每收到一次都要重渲染）。
    */
   useEffect(() => {
     submitted.forEach((x) => {

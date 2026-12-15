@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// 发布拓扑的展示元数据（**界面知识，不是业务数据**）
+// 版本发布的展示元数据（**界面知识，不是业务数据**）
 //
 // 这个文件在 2026-09-29 有一次性质变化，值得写清楚——因为它以前事实上是"假数据的仓库"：
 //
@@ -43,7 +43,7 @@ export const clusterKeyOf = (cluster: string): string => cluster.replace(/[（(]
  * 两个字段都认：`clusterSource` 是新建/编辑时提交的显式选择，`hasKubeconfig` 是后端回的
  * "确实存了一份凭据"。只看其一都会漏掉存量数据。
  *
- * 2026-10-10 从 `Topology.tsx` 提到这里：环境列表、环境详情、发布拓扑三处都要用，
+ * 2026-10-10 从 `Topology.tsx` 提到这里：环境列表、环境详情、版本发布三处都要用，
  * 各写一份必然漂移。
  */
 export const isOwnCluster = (env: Pick<Environment, 'clusterSource' | 'hasKubeconfig'>): boolean =>
@@ -132,7 +132,7 @@ export const sortByStage = <T extends StageEnvLike>(list: readonly T[]): T[] =>
 /**
  * 按发布阶段（stageOrder）分组：**一个阶段 = 一列**，列内上下堆叠（横向并列）。
  *
- * 与拓扑页共用同一份实现（`Topology.tsx` 曾自己写了一份 `groupByStageOrder`，
+ * 与版本发布页共用同一份实现（`Topology.tsx` 曾自己写了一份 `groupByStageOrder`，
  * 已收口到这里，避免"对比环境"与"拓扑列"两处对"同一阶段"的理解漂移）。
  *
  * 列内按**创建时间升序**（先建的在上），时间相同用 key 兜底 ——

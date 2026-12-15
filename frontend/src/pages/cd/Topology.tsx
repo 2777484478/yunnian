@@ -243,7 +243,7 @@ interface Flow {
 
 // --------------------------------------------------------------------------- 环境实际连的集群
 
-// isOwnCluster 已提到 `@/config/topology`（环境列表 / 环境详情 / 发布拓扑三处共用）。
+// isOwnCluster 已提到 `@/config/topology`（环境列表 / 环境详情 / 版本发布三处共用）。
 
 /** 把一组值收敛成"去重后的唯一值"，用于按组汇总时如实说明"有几个不同的值"。 */
 const uniqOf = <T,>(list: readonly T[]): T[] => [...new Set(list)];
@@ -351,7 +351,7 @@ const RollbackTargetField: React.FC<{
 
 // --------------------------------------------------------------------------- 页面
 
-/** 上次在发布拓扑里选过的项目（key）。命名与 `yn.autorefresh.*` 保持一致。 */
+/** 上次在版本发布里选过的项目（key）。命名与 `yn.autorefresh.*` 保持一致。 */
 const TOPO_PROJECT_KEY = 'yn.topo.project';
 
 /** 读上次选过的项目。存储不可用（隐私模式）时返回空串，由调用方兜底。 */
@@ -440,7 +440,7 @@ const Topology: React.FC = () => {
    * 决定"现在该看哪个项目"，并把 URL 对齐过去。
    *
    * ⚠️ 必须监听 `urlProject`：HashRouter 下**只改 hash 不会重新挂载组件**，
-   * 如果只在"没选过"时才读 URL，那么"已经在拓扑页、又点了一个带 ?project= 的链接"
+   * 如果只在"没选过"时才读 URL，那么"已经在版本发布页、又点了一个带 ?project= 的链接"
    * 就会被静默忽略（实测：地址栏换了参数，选中的项目原地不动）。
    */
   const urlProject = searchParams.get('project') ?? '';
@@ -464,7 +464,7 @@ const Topology: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects, urlProject, projectKey]);
 
-  // 发布拓扑按「可部署环境」取圈：后端 visibility=deploy 按 deploy:<env> 过滤。
+  // 版本发布按「可部署环境」取圈：后端 visibility=deploy 按 deploy:<env> 过滤。
   // 这样勾了哪些可部署环境、拓扑就展示哪些圈；没勾的环境不展示、也找不到发布入口。
   const envsApi = useApi(() => environmentApi.list({ pageSize: 100, visibility: 'deploy' }), []);
   const envList = useMemo(() => sortByStage(envsApi.data?.list ?? []), [envsApi.data]);
@@ -991,7 +991,7 @@ const Topology: React.FC = () => {
     const linked = !!svcMap[env.key]?.[projectKey];
 
     // ⚠️ 拓扑这里**不判任何功能权限**（用户 2026-11-10 拍板）：
-    // 这个环境的圈能画出来，就说明它在「发布拓扑可见范围」（deploy:{env}）里，
+    // 这个环境的圈能画出来，就说明它在「版本发布可见范围」（deploy:{env}）里，
     // 圈里的一切操作就都该可用 —— 权限只决定"哪些环境有圈"，不决定"圈里哪几项能点"。
     // 这里只判**状态**：集群读不到 / 项目未纳管 / 该环境未部署。
     //
@@ -1552,9 +1552,9 @@ const Topology: React.FC = () => {
   return (
     <>
       <PageHeader
-        breadcrumb={[{ title: 'CD 环境部署' }, { title: '发布拓扑' }]}
-        title="发布拓扑"
-        subTitle="RELEASE TOPOLOGY"
+        breadcrumb={[{ title: 'CD 环境部署' }, { title: '版本发布' }]}
+        title="版本发布"
+        subTitle="VERSION RELEASE"
         description="以环境为节点呈现项目在各集群的发布链路；圆圈即部署实例，点击可执行部署、回滚、扩缩容等操作。"
         tags={
           <Tag color="blue" style={{ marginInlineStart: 4 }}>
@@ -1586,7 +1586,7 @@ const Topology: React.FC = () => {
           type="error"
           showIcon
           style={{ marginBottom: 16 }}
-          message="拓扑数据加载失败"
+          message="版本发布数据加载失败"
           description={pageError.message}
           action={
             <Button size="small" onClick={refreshAll}>
@@ -1669,7 +1669,7 @@ const Topology: React.FC = () => {
         <div className="yn-topo__meta">
           {/*
             当前项目名：放在最前并加重显示，因为这一条是「你在看哪个项目」的唯一答案 ——
-            拓扑页一眼扫过去就是一堆圆圈，项目认错了后面全白看。
+            版本发布页一眼扫过去就是一堆圆圈，项目认错了后面全白看。
             原先此处显示的是「负责人」（已按用户要求去掉）：负责人回答不了"我在看哪个项目"，
             切换项目时它还是同一个值，反而占着最该放项目名的注意力。
           */}
@@ -1712,8 +1712,8 @@ const Topology: React.FC = () => {
       {/* 画布 */}
       {!envList.length && !loading ? (
         <SectionCard bodyStyle={{ padding: 48 }}>
-          {/* 拓扑只做展示，建环境在环境管理 —— 这里给条路，别让用户在空页面上白找按钮 */}
-          <Empty description="还没有环境。发布拓扑只做展示，环境在「环境管理」里创建">
+          {/* 版本发布只做展示，建环境在环境管理 —— 这里给条路，别让用户在空页面上白找按钮 */}
+          <Empty description="还没有环境。版本发布只做展示，环境在「环境管理」里创建">
             <Button type="primary" onClick={() => navigate('/cd/environments')}>
               去环境管理新建
             </Button>
@@ -2178,7 +2178,7 @@ const Topology: React.FC = () => {
 
       {/* ------------------------------------------------------------ 批量发布 */}
       {/* 发布由 BatchDeployWizard 提交真实部署单（POST /deployments），
-          日志来自后端 SSE；这里只负责在批次结束后刷新拓扑节点状态。 */}
+          日志来自后端 SSE；这里只负责在批次结束后刷新版本发布节点状态。 */}
       <BatchDeployWizard
         open={batchOpen}
         onClose={() => setBatchOpen(false)}
@@ -2191,7 +2191,7 @@ const Topology: React.FC = () => {
         }}
         onCompleted={() => {
           refreshAll();
-          message.success('批量发布批次已完成，拓扑节点已同步最新状态');
+          message.success('批量发布批次已完成，版本发布节点已同步最新状态');
         }}
       />
     </>

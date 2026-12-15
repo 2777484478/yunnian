@@ -115,7 +115,7 @@ const MENU: MenuGroup[] = [
       {
         key: '/cd/topology',
         icon: <PartitionOutlined />,
-        label: '发布拓扑',
+        label: '版本发布',
         perms: ['deploy:read', 'env:read'],
       },
       { key: '/cd/deploys', icon: <DeploymentUnitOutlined />, label: '部署记录', perms: ['deploy:read'] },

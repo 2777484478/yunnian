@@ -151,7 +151,7 @@ export interface EnvQuery {
   keyword?: string;
   page?: number;
   pageSize?: number;
-  /** 环境过滤口径：'deploy' = 按可部署环境（发布拓扑用），缺省按环境可见范围 */
+  /** 环境过滤口径：'deploy' = 按可部署环境（版本发布用），缺省按环境可见范围 */
   visibility?: 'deploy' | string;
 }
 
@@ -270,9 +270,9 @@ export const serviceApi = {
 };
 
 /**
- * 发布拓扑**专用**写接口。
+ * 版本发布**专用**写接口。
  *
- * 拓扑只认 `deploy:{环境}`（该环境在「发布拓扑可见范围」里 = 能对它做全部操作），
+ * 拓扑只认 `deploy:{环境}`（该环境在「版本发布可见范围」里 = 能对它做全部操作），
  * **不认** deploy:redeploy / deploy:offline / deploy:scale 这些功能点 —— 那是
  * 「环境详情」的判据。两个入口走两条路径，谁也绕不过谁（用户 2026-11-10 拍板）。
  *

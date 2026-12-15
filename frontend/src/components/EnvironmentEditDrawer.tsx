@@ -446,7 +446,7 @@ export const EnvironmentEditDrawer: React.FC<EnvironmentEditDrawerProps> = ({
           <Col span={12}>
             {/* 阶段由环境自带：自定义环境（如「华东压测区」）也能排进链路，
                 而不是因为 key 匹配不上默认映射被扔到最后 */}
-            <Form.Item name="stageLabel" label="发布阶段" tooltip="拓扑链路里显示的阶段名，如「性能压测」">
+            <Form.Item name="stageLabel" label="发布阶段" tooltip="版本发布链路里显示的阶段名，如「性能压测」">
               <Input placeholder="如：性能压测" maxLength={16} />
             </Form.Item>
           </Col>

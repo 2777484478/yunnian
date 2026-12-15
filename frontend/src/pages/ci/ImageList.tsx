@@ -14,7 +14,7 @@ import { copyText } from '@/utils/clipboard';
 
 const { Text } = Typography;
 
-/** 环境标签配色：正式区红、预发橙、其余蓝——与拓扑页的语义保持一致 */
+/** 环境标签配色：正式区红、预发橙、其余蓝——与版本发布页的语义保持一致 */
 const envColor = (key: string) => (key === 'prod' ? 'red' : key === 'staging' ? 'orange' : 'blue');
 
 const ImageList: React.FC = () => {

@@ -129,8 +129,8 @@ const Login: React.FC = () => {
                 <DeploymentUnitOutlined />
               </span>
               <span>
-                AI 解读拓扑日志
-                <em>圆圈拓扑一眼看清各环境版本差异，日志异常由 AI 直接点出</em>
+                AI 解读版本发布日志
+                <em>版本发布一眼看清各环境版本差异，日志异常由 AI 直接点出</em>
               </span>
             </div>
             <div className="yn-login__point">
