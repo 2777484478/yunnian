@@ -32,10 +32,11 @@ import {
 import { Link } from 'react-router-dom';
 import { PageHeader, SectionCard } from '@/components/ui';
 import { environmentApi } from '@/api/cd';
-import { imageApi, projectApi } from '@/api/ci';
-import { isGitParam, jenkinsApi } from '@/api';
+import { projectApi } from '@/api/ci';
+import { isGitParam, jenkinsApi, registryApi } from '@/api';
 import { scheduleApi } from '@/api/schedule';
 import type { ScheduleInput, ScheduleTarget, ScheduleTask, ScheduleTaskType } from '@/api/schedule';
+import type { RegistryTag } from '@/api/registry';
 import type { Project } from '@/types';
 import { useApi } from '@/hooks/useApi';
 import { hasPerm } from '@/auth';
@@ -181,14 +182,14 @@ function LastStatusTag({ task }: { task: ScheduleTask }) {
 /**
  * 编辑态里的一行目标。
  *
- * `imageChoice` 用带前缀的字符串统一两种版本来源（`p:<id>` 平台构建 / `r:<tag>` 仓库标签），
- * 与批量发布同一套口径 —— 提交时按前缀分流，**不能两个都给**。
+ * `imageTag` 空 = 默认（每次执行时取 Harbor 仓库最新版本）；
+ * 非空 = 用户指定了版本号，每次按这个版本发布。
  */
 interface TargetRowState {
   projectKey: string;
   branch: string;
   branchParam: string;
-  imageChoice: string;
+  imageTag: string;
 }
 
 /** Jenkins 分支参数的探测状态。 */
@@ -197,21 +198,12 @@ type GitParamState = 'unknown' | 'none' | 'ok';
 interface TargetRowProps {
   row: TargetRowState;
   kind: ScheduleTaskType;
-  /** deploy 且"指定固定版本"时每行要选版本 */
-  needVersion: boolean;
   project?: Project;
   onChange: (patch: Partial<TargetRowState>) => void;
   onRemove: () => void;
 }
 
-const TargetRowEditor: React.FC<TargetRowProps> = ({
-  row,
-  kind,
-  needVersion,
-  project,
-  onChange,
-  onRemove,
-}) => {
+const TargetRowEditor: React.FC<TargetRowProps> = ({ row, kind, project, onChange, onRemove }) => {
   const [gitState, setGitState] = useState<GitParamState>('unknown');
   const [branches, setBranches] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
@@ -220,10 +212,11 @@ const TargetRowEditor: React.FC<TargetRowProps> = ({
   const [branchErr, setBranchErr] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
-  const [imgOpts, setImgOpts] = useState<{ label: string; value: string }[]>([]);
+  const [harborTags, setHarborTags] = useState<RegistryTag[]>([]);
   const [imgLoading, setImgLoading] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgErr, setImgErr] = useState<string | null>(null);
+  const [versionSearch, setVersionSearch] = useState('');
 
   /**
    * 读分支候选。
@@ -278,20 +271,33 @@ const TargetRowEditor: React.FC<TargetRowProps> = ({
     }
   };
 
+  /** 读取 Harbor 仓库的标签：默认展示最新版本，用户可改成任意标签或手输版本号。 */
   const loadImages = async () => {
     if (!row.projectKey) return;
     setImgLoading(true);
     setImgErr(null);
     try {
-      const res = await imageApi.list({ projectKey: row.projectKey, pageSize: 50 });
-      setImgOpts((res.list ?? []).map((im) => ({ value: `p:${im.id}`, label: `${im.tag}（平台构建）` })));
+      const res = await registryApi.harborTags(row.projectKey, 50);
+      setHarborTags(res.tags ?? []);
+      if (res.unavailable) setImgErr(res.unavailable);
     } catch (e) {
-      setImgErr((e as Error)?.message ?? '读取版本失败');
+      setImgErr((e as Error)?.message ?? '读取 Harbor 版本失败');
     } finally {
       setImgLoading(false);
       setImgLoaded(true);
     }
   };
+
+  // 每个 deploy 目标进来就查一次自己项目的 Harbor 标签，才能显示「默认最新」是哪个版本
+  useEffect(() => {
+    if (kind !== 'deploy' || !row.projectKey) return;
+    setHarborTags([]);
+    setImgErr(null);
+    setImgLoaded(false);
+    setVersionSearch('');
+    void loadImages();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [row.projectKey, kind]);
 
   // 候选值只在点开下拉时才拉（理由见文件头）
   const ensureBranches = () => {
@@ -328,6 +334,20 @@ const TargetRowEditor: React.FC<TargetRowProps> = ({
 
   const isJenkins = project?.buildMethod === 'jenkins';
   const noGitParam = isJenkins && gitState === 'none';
+
+  const latestTag = harborTags[0]?.tag ?? '';
+  const tagSet = new Set(harborTags.map((t) => t.tag));
+  const versionOptions: { label: string; value: string }[] = harborTags.map((t, idx) => ({
+    value: t.tag,
+    label: `${t.tag}${idx === 0 ? '（最新）' : ''}${t.time ? ` · ${t.time.slice(0, 19).replace('T', ' ')}` : ''}`,
+  }));
+  if (row.imageTag && !tagSet.has(row.imageTag)) {
+    versionOptions.unshift({ value: row.imageTag, label: `${row.imageTag}（当前指定）` });
+  }
+  const vq = versionSearch.trim();
+  if (vq && !tagSet.has(vq) && vq !== row.imageTag) {
+    versionOptions.push({ value: vq, label: `使用输入版本号：${vq}` });
+  }
 
   return (
     <div
@@ -402,20 +422,27 @@ const TargetRowEditor: React.FC<TargetRowProps> = ({
               )}
             </div>
           </>
-        ) : needVersion ? (
+        ) : (
           <>
             <Select
               showSearch
               allowClear
               style={{ width: '100%' }}
-              value={row.imageChoice || undefined}
-              placeholder="选择要发的版本"
+              value={row.imageTag || latestTag || undefined}
+              placeholder={imgLoading ? '正在读取 Harbor 最新镜像…' : '默认取 Harbor 最新镜像'}
               loading={imgLoading}
               onOpenChange={(open) => {
                 if (open) ensureImages();
+                else setVersionSearch('');
               }}
-              onChange={(v) => onChange({ imageChoice: (v as string) ?? '' })}
-              options={imgOpts}
+              onSearch={setVersionSearch}
+              onChange={(v) => {
+                const tag = (v as string) ?? '';
+                // 选回默认最新 / 清空 → 存空串：每次执行时自动取 Harbor 最新
+                onChange({ imageTag: tag === latestTag ? '' : tag });
+                setVersionSearch('');
+              }}
+              options={versionOptions}
               optionFilterProp="label"
               listHeight={260}
               notFoundContent={
@@ -426,24 +453,32 @@ const TargetRowEditor: React.FC<TargetRowProps> = ({
                 ) : (
                   <div style={{ padding: 10 }}>
                     <Text type="secondary" style={{ fontSize: 12 }}>
-                      这个项目在平台上还没有构建记录
+                      {imgErr ? '读不到 Harbor 候选版本，可直接输入版本号' : '没有候选版本，可直接输入版本号'}
                     </Text>
                   </div>
                 )
               }
             />
-            {imgErr ? (
-              <div style={{ marginTop: 4 }}>
+            <div style={{ marginTop: 4, fontSize: 11.5, lineHeight: 1.6 }}>
+              {imgErr ? (
                 <Text type="warning" style={{ fontSize: 11.5 }}>
-                  {imgErr}
+                  读取 Harbor 失败：{imgErr}（可直接输入版本号）
                 </Text>
-              </div>
-            ) : null}
+              ) : row.imageTag ? (
+                <Text type="secondary" style={{ fontSize: 11.5 }}>
+                  已指定版本号 <b>{row.imageTag}</b>：每次执行都按这个版本发布
+                </Text>
+              ) : (
+                <Text type="secondary" style={{ fontSize: 11.5 }}>
+                  {latestTag
+                    ? `默认取 Harbor 最新（当前 ${latestTag}）；每次执行自动取当时最新，修改后按修改的版本发布`
+                    : imgLoading
+                      ? '正在读取 Harbor 最新镜像…'
+                      : '默认每次取 Harbor 仓库最新镜像'}
+                </Text>
+              )}
+            </div>
           </>
-        ) : (
-          <Text type="secondary" style={{ fontSize: 12, lineHeight: '30px' }}>
-            每次执行时取该项目<b>此刻最新</b>的构建
-          </Text>
         )}
       </div>
 
@@ -495,7 +530,6 @@ const ScheduleList: React.FC = () => {
   const [envKey, setEnvKey] = useState('');
   const [cron, setCron] = useState('0 2 * * *');
   const [targets, setTargets] = useState<TargetRowState[]>([]);
-  const [imageSource, setImageSource] = useState<'fixed' | 'latest'>('latest');
   const [remark, setRemark] = useState('');
   const [enabled, setEnabled] = useState(true);
 
@@ -530,7 +564,6 @@ const ScheduleList: React.FC = () => {
     setEnvKey('');
     setCron('0 2 * * *');
     setTargets([]);
-    setImageSource('latest');
     setRemark('');
     setEnabled(true);
     setPreview(null);
@@ -552,10 +585,9 @@ const ScheduleList: React.FC = () => {
         projectKey: x.projectKey,
         branch: x.branch ?? '',
         branchParam: x.branchParam ?? '',
-        imageChoice: x.imageRecordId ? `p:${x.imageRecordId}` : x.imageTag ? `r:${x.imageTag}` : '',
+        imageTag: x.imageTag ?? '',
       })),
     );
-    setImageSource((t.imageSource as 'fixed' | 'latest') || 'latest');
     setRemark(t.remark ?? '');
     setEnabled(t.enabled);
     setPreview(null);
@@ -567,7 +599,7 @@ const ScheduleList: React.FC = () => {
     setTargets((prev) => {
       const byKey = new Map(prev.map((r) => [r.projectKey, r]));
       return keys.map(
-        (k) => byKey.get(k) ?? { projectKey: k, branch: '', branchParam: '', imageChoice: '' },
+        (k) => byKey.get(k) ?? { projectKey: k, branch: '', branchParam: '', imageTag: '' },
       );
     });
   };
@@ -606,14 +638,6 @@ const ScheduleList: React.FC = () => {
         }
       }
     }
-    if (kind === 'deploy' && imageSource === 'fixed') {
-      for (const r of targets) {
-        if (!r.imageChoice) {
-          message.warning(`项目 ${r.projectKey} 还没选要发的版本`);
-          return;
-        }
-      }
-    }
 
     const body: ScheduleInput = {
       name: name.trim(),
@@ -626,16 +650,15 @@ const ScheduleList: React.FC = () => {
         if (kind === 'build') {
           if (r.branch.trim()) t.branch = r.branch.trim();
           if (r.branchParam) t.branchParam = r.branchParam;
-        } else if (imageSource === 'fixed' && r.imageChoice) {
-          if (r.imageChoice.startsWith('p:')) t.imageRecordId = r.imageChoice.slice(2);
-          else t.imageTag = r.imageChoice.slice(2);
+        } else if (kind === 'deploy' && r.imageTag.trim()) {
+          // 只有用户改过版本号才传；空 = 后端每次执行时从 Harbor 取最新
+          t.imageTag = r.imageTag.trim();
         }
         return t;
       }),
     };
     if (kind === 'deploy') {
       body.envKey = envKey;
-      body.imageSource = imageSource;
     }
     if (kind === 'inspect') {
       // 巡检是环境级动作，不按项目建单：targets 一律清空，只带环境。
@@ -761,8 +784,7 @@ const ScheduleList: React.FC = () => {
         const n = list.length;
         const desc = (t: ScheduleTarget) => {
           if (r.taskType === 'build') return t.branch ? `分支 ${t.branch}` : 'Job 默认分支';
-          if (r.imageSource === 'latest') return '取最新构建';
-          return t.imageTag || (t.imageRecordId ? `#${t.imageRecordId}` : '未指定版本');
+          return t.imageTag || (t.imageRecordId ? `#${t.imageRecordId}` : 'Harbor 最新');
         };
         return (
           <Space size={4} direction="vertical" style={{ lineHeight: 1.4 }}>
@@ -885,6 +907,49 @@ const ScheduleList: React.FC = () => {
 
   const selectedKeys = targets.map((t) => t.projectKey);
 
+  /** 批量粘贴项目名 → 自动勾选匹配的项目。支持换行 / 逗号 / 分号 / 空格分隔。 */
+  const handleTargetsPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const text = e.clipboardData?.getData('text') ?? '';
+    if (!text.trim()) return;
+    const lookup = new Map<string, Project>();
+    for (const p of projects) {
+      const key = p.key.trim().toLowerCase();
+      lookup.set(key, p);
+      if (p.name) {
+        const name = p.name.trim().toLowerCase();
+        lookup.set(name, p);
+        lookup.set(`${name}（${key}）`, p);
+        lookup.set(`${name}(${key})`, p);
+      }
+    }
+    let tokens = text
+      .split(/[\r\n,，;；\t]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    if (tokens.length === 1 && /\s/.test(tokens[0])) {
+      const ws = tokens[0].split(/\s+/).filter(Boolean);
+      if (ws.length > 1 && ws.some((w) => lookup.has(w.trim().toLowerCase()))) tokens = ws;
+    }
+    const found: string[] = [];
+    const missing: string[] = [];
+    for (const tk of tokens) {
+      const p = lookup.get(tk.trim().toLowerCase());
+      if (p) {
+        if (!found.includes(p.key)) found.push(p.key);
+      } else {
+        missing.push(tk);
+      }
+    }
+    // 没匹配到任何项目 → 不拦截，交给 Select 自己的搜索
+    if (!found.length) return;
+    e.preventDefault();
+    setProjectKeys(Array.from(new Set([...selectedKeys, ...found])));
+    message.success(`已自动勾选 ${found.length} 个项目`);
+    if (missing.length) {
+      message.warning(`未匹配到项目：${missing.slice(0, 8).join('、')}${missing.length > 8 ? ' 等' : ''}`);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -996,20 +1061,15 @@ const ScheduleList: React.FC = () => {
           )}
 
           {kind === 'deploy' ? (
-            <Form.Item label="发哪个版本" required style={{ marginBottom: 14 }}>
-              <Segmented
-                value={imageSource}
-                onChange={(v) => setImageSource(v as 'fixed' | 'latest')}
-                options={[
-                  { label: '每次取最新构建', value: 'latest' },
-                  { label: '每个服务指定版本', value: 'fixed' },
-                ]}
-              />
-              <Text type="secondary" style={{ display: 'block', marginTop: 6, fontSize: 12 }}>
-                {imageSource === 'latest'
-                  ? '每次执行时取每个服务此刻最新的成功构建。选这个就不用在每次构建后回来改任务。'
-                  : '给每个服务各选一个固定版本，每次执行都发同一版。'}
-              </Text>
+            <Form.Item label="发哪个版本" style={{ marginBottom: 14 }}>
+              <Space size={8} wrap>
+                <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                  每次默认取最新镜像
+                </Tag>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  取 Harbor 仓库最新版本；需要固定版本时，在下方服务行修改版本号（默认最新，改了按改的发布）。
+                </Text>
+              </Space>
             </Form.Item>
           ) : null}
 
@@ -1021,17 +1081,22 @@ const ScheduleList: React.FC = () => {
             style={{ marginBottom: 14 }}
             tooltip="一条任务可以同时构建 / 部署多个项目，到点会逐条独立建单：一条失败不影响其余"
           >
-            <Select
-              mode="multiple"
-              showSearch
-              optionFilterProp="label"
-              value={selectedKeys}
-              onChange={(v) => setProjectKeys(v as string[])}
-              placeholder="选择项目，可多选（批量）"
-              options={projectOptions}
-              style={{ width: '100%' }}
-              maxTagCount="responsive"
-            />
+            <div onPasteCapture={handleTargetsPaste}>
+              <Select
+                mode="multiple"
+                showSearch
+                optionFilterProp="label"
+                value={selectedKeys}
+                onChange={(v) => setProjectKeys(v as string[])}
+                placeholder="选择项目，可多选（批量）；可粘贴多个项目名自动勾选"
+                options={projectOptions}
+                style={{ width: '100%' }}
+                maxTagCount="responsive"
+              />
+            </div>
+            <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+              支持一次粘贴多个项目名（换行 / 逗号 / 空格分隔），会自动勾选匹配的项目
+            </Text>
             {targets.length ? (
               <div
                 style={{
@@ -1049,15 +1114,13 @@ const ScheduleList: React.FC = () => {
                     color: 'var(--yn-text-3, #8c8c8c)',
                   }}
                 >
-                  {kind === 'build' ? '每个项目用哪个分支构建' : '每个服务发哪个版本'}
-                  {kind === 'deploy' && imageSource === 'latest' ? '（当前为「每次取最新」）' : ''}
+                  {kind === 'build' ? '每个项目用哪个分支构建' : '每个服务发哪个版本（默认 Harbor 最新，可修改）'}
                 </div>
                 {targets.map((r) => (
                   <TargetRowEditor
                     key={r.projectKey}
                     row={r}
                     kind={kind}
-                    needVersion={kind === 'deploy' && imageSource === 'fixed'}
                     project={projByKey.get(r.projectKey)}
                     onChange={(patch) => patchRow(r.projectKey, patch)}
                     onRemove={() => setProjectKeys(selectedKeys.filter((k) => k !== r.projectKey))}

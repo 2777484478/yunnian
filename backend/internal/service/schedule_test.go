@@ -205,10 +205,6 @@ func TestScheduleNormalize(t *testing.T) {
 		{"任务名为空", func(in *ScheduleInput) { in.Name = "  " }, "任务名不能为空"},
 		{"项目不存在", func(in *ScheduleInput) { in.ProjectKey = "nope" }, "不存在"},
 		{"部署缺环境", func(in *ScheduleInput) { in.TaskType = "deploy" }, "必须选择环境"},
-		{"部署缺版本", func(in *ScheduleInput) {
-			in.TaskType = "deploy"
-			in.EnvKey = "prod"
-		}, "还没选要发的版本"},
 	}
 
 	for _, c := range cases {
@@ -230,6 +226,19 @@ func TestScheduleNormalize(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("部署任务不填版本也能保存（默认每次取 Harbor 最新）", func(t *testing.T) {
+		in := base
+		in.TaskType = "deploy"
+		in.EnvKey = "prod"
+		out, err := s.normalize(ctx, in, caller)
+		if err != nil {
+			t.Fatalf("不该报错：%v", userMessage(err))
+		}
+		if len(out.Targets) != 1 || out.Targets[0].ImageTag != "" {
+			t.Errorf("未填版本时应保持空（默认取 Harbor 最新），实际 %+v", out.Targets)
+		}
+	})
 
 	t.Run("构建任务会清掉部署字段", func(t *testing.T) {
 		in := base
@@ -294,24 +303,45 @@ func TestStillRunning(t *testing.T) {
 	}
 }
 
-// TestBuildDeployInput 版本来源的三种情形。
+// TestBuildDeployInput 版本来源：指定版本 / 默认取 Harbor 最新 / 旧平台记录兼容。
 func TestBuildDeployInput(t *testing.T) {
 	db := newTestDB(t)
-	s := &ScheduleService{base: &base{deps: Deps{DB: db}}}
+	s := &ScheduleService{
+		base: &base{deps: Deps{DB: db}},
+		registryTags: func(ctx context.Context, projectKey string, limit int) (*RegistryTagsDTO, error) {
+			switch projectKey {
+			case "demo":
+				return &RegistryTagsDTO{ProjectKey: projectKey, Tags: []RegistryTagDTO{{Tag: "2.1.0.1"}, {Tag: "2.1.0.0"}}}, nil
+			case "empty":
+				return &RegistryTagsDTO{ProjectKey: projectKey, Tags: []RegistryTagDTO{}}, nil
+			case "broken":
+				return &RegistryTagsDTO{ProjectKey: projectKey, Unavailable: "Harbor 未启用"}, nil
+			default:
+				return &RegistryTagsDTO{ProjectKey: projectKey, Tags: []RegistryTagDTO{}}, nil
+			}
+		},
+	}
 	ctx := context.Background()
 
-	rec := &model.ImageRecord{
-		ProjectKey: "demo", Registry: "harbor.test", Repo: "escloud/demo",
-		Tag: "1.2.0.100", Image: "harbor.test/escloud/demo:1.2.0.100",
-	}
-	if err := db.Create(rec).Error; err != nil {
-		t.Fatalf("造镜像记录失败：%v", err)
-	}
+	t.Run("目标指定版本号 → 走 Harbor 仓库标签", func(t *testing.T) {
+		in, err := s.buildDeployInput(ctx, &model.ScheduleTask{
+			TaskType: "deploy", EnvKey: "prod", ImageSource: "latest",
+		}, model.ScheduleTarget{ProjectKey: "demo", ImageTag: "1.2.0.999"}, "")
+		if err != nil {
+			t.Fatalf("不该报错：%v", err)
+		}
+		if in.ImageSource != "registry" || in.RegistryTag != "1.2.0.999" {
+			t.Errorf("应走 registry 且用指定 tag，实际 %+v", in)
+		}
+		if !strings.Contains(in.Remark, "1.2.0.999") {
+			t.Errorf("备注里应写明指定版本，实际 %q", in.Remark)
+		}
+	})
 
-	t.Run("fixed + 平台构建记录 id", func(t *testing.T) {
+	t.Run("旧任务 fixed + 平台构建记录 id → 兼容原样", func(t *testing.T) {
 		in, err := s.buildDeployInput(ctx, &model.ScheduleTask{
 			TaskType: "deploy", EnvKey: "prod", ImageSource: "fixed",
-		}, model.ScheduleTarget{ProjectKey: "demo", ImageRecordID: "42", ImageTag: "1.2.0.100"}, "")
+		}, model.ScheduleTarget{ProjectKey: "demo", ImageRecordID: "42"}, "")
 		if err != nil {
 			t.Fatalf("不该报错：%v", err)
 		}
@@ -323,69 +353,45 @@ func TestBuildDeployInput(t *testing.T) {
 		}
 	})
 
-	t.Run("fixed + 仓库标签", func(t *testing.T) {
-		in, err := s.buildDeployInput(ctx, &model.ScheduleTask{
-			TaskType: "deploy", EnvKey: "prod", ImageSource: "fixed",
-		}, model.ScheduleTarget{ProjectKey: "demo", ImageTag: "1.2.0.999"}, "")
-		if err != nil {
-			t.Fatalf("不该报错：%v", err)
-		}
-		if in.ImageSource != "registry" || in.RegistryTag != "1.2.0.999" {
-			t.Errorf("应走 registry 来源，实际 %+v", in)
-		}
-	})
-
-	t.Run("latest 取平台最新构建", func(t *testing.T) {
+	t.Run("没指定版本号 → 取 Harbor 最新 tag", func(t *testing.T) {
 		in, err := s.buildDeployInput(ctx, &model.ScheduleTask{
 			TaskType: "deploy", EnvKey: "prod", ImageSource: "latest",
 		}, model.ScheduleTarget{ProjectKey: "demo"}, "")
 		if err != nil {
 			t.Fatalf("不该报错：%v", err)
 		}
-		if in.ImageSource != "platform" {
-			t.Errorf("latest 应走 platform，实际 %+v", in)
+		if in.ImageSource != "registry" || in.RegistryTag != "2.1.0.1" {
+			t.Errorf("应取 Harbor 最新 2.1.0.1，实际 %+v", in)
 		}
-		if in.ImageRecordID == "" {
-			t.Error("latest 必须解析出具体的 imageRecordId，否则部署会退化成让后端再猜一次「最新」")
-		}
-		if !strings.Contains(in.Remark, "1.2.0.100") {
-			t.Errorf("备注里应写明取到了哪个版本，实际 %q", in.Remark)
+		if !strings.Contains(in.Remark, "2.1.0.1") {
+			t.Errorf("备注里应写明取到的版本，实际 %q", in.Remark)
 		}
 	})
 
-	t.Run("latest 但项目没有构建记录 → 明确报错", func(t *testing.T) {
+	t.Run("Harbor 读不到 → 明确报错", func(t *testing.T) {
 		_, err := s.buildDeployInput(ctx, &model.ScheduleTask{
 			TaskType: "deploy", EnvKey: "prod", ImageSource: "latest",
-		}, model.ScheduleTarget{ProjectKey: "no-build-record"}, "")
+		}, model.ScheduleTarget{ProjectKey: "broken"}, "")
 		if err == nil {
-			t.Fatal("没有构建记录时应报错")
+			t.Fatal("Harbor 不可用时应报错")
 		}
-		if !strings.Contains(userMessage(err), "没有任何构建记录") {
+		if !strings.Contains(userMessage(err), "取不到 Harbor 最新镜像") {
 			t.Errorf("错误信息应说清原因，实际：%q", userMessage(err))
 		}
 	})
 
-	t.Run("fixed 但没给版本 → 报错而不是静默发最新", func(t *testing.T) {
+	t.Run("Harbor 仓库没有标签 → 明确报错", func(t *testing.T) {
 		_, err := s.buildDeployInput(ctx, &model.ScheduleTask{
-			TaskType: "deploy", EnvKey: "prod", ImageSource: "fixed",
-		}, model.ScheduleTarget{ProjectKey: "demo"}, "")
+			TaskType: "deploy", EnvKey: "prod", ImageSource: "latest",
+		}, model.ScheduleTarget{ProjectKey: "empty"}, "")
 		if err == nil {
-			t.Fatal("没指定版本时应报错")
+			t.Fatal("没有标签时应报错")
+		}
+		if !strings.Contains(userMessage(err), "还没有任何镜像标签") {
+			t.Errorf("错误信息应说清原因，实际：%q", userMessage(err))
 		}
 	})
 }
-
-// ---------------------------------------------------------------------------
-// 多目标（批量）
-//
-// 用户原话（2026-10-29）："定时任务为什么只能选一个项目？部署发布的时候
-// 怎么可能只有 1 个服务？我肯定是批量的。"
-//
-// 这一组测试钉住三件事：
-//   1. 目标清单**优先读 targets 列**，旧数据（只有镜像列）能还原成一条；
-//   2. 重复项目、空项目、超上限在建任务时就被拦住，不留到执行时才发现；
-//   3. 逐条校验（每个项目各自的分支 / 版本），不是只校验第一个。
-// ---------------------------------------------------------------------------
 
 // TestScheduleTargetsOf 目标来源的优先级。
 func TestScheduleTargetsOf(t *testing.T) {
@@ -614,20 +620,23 @@ func TestNormalizeDeployTargets(t *testing.T) {
 		}
 	})
 
-	t.Run("fixed 时**某一个**没给版本 → 报出是哪个项目", func(t *testing.T) {
-		_, err := s.normalize(ctx, ScheduleInput{
+	t.Run("某一个没填版本 → 允许，默认取 Harbor 最新；其余目标版本保留", func(t *testing.T) {
+		out, err := s.normalize(ctx, ScheduleInput{
 			Name: "发布预发", TaskType: "deploy", EnvKey: "pre", Cron: "0 3 * * *", ImageSource: "fixed",
 			Targets: []model.ScheduleTarget{
 				{ProjectKey: "svc-a", ImageTag: "1.0.1"},
 				{ProjectKey: "svc-b"},
 			},
 		}, Caller{})
-		if err == nil || !strings.Contains(userMessage(err), "svc-b") {
-			t.Fatalf("应指出 svc-b 没选版本，实际：%v", err)
+		if err != nil {
+			t.Fatalf("不该报错：%v", userMessage(err))
+		}
+		if out.Targets[0].ImageTag != "1.0.1" || out.Targets[1].ImageTag != "" {
+			t.Errorf("版本应原样保留（空 = 取最新），实际 %+v", out.Targets)
 		}
 	})
 
-	t.Run("latest 时清掉目标上的固定版本（避免显示与行为不一致）", func(t *testing.T) {
+	t.Run("每个目标可单独保留指定版本（与任务级 latest 无关）", func(t *testing.T) {
 		out, err := s.normalize(ctx, ScheduleInput{
 			Name: "发布预发", TaskType: "deploy", EnvKey: "pre", Cron: "0 3 * * *", ImageSource: "latest",
 			Targets: []model.ScheduleTarget{{ProjectKey: "svc-a", ImageTag: "9.9.9"}},
@@ -635,8 +644,8 @@ func TestNormalizeDeployTargets(t *testing.T) {
 		if err != nil {
 			t.Fatalf("不该报错：%v", err)
 		}
-		if out.Targets[0].ImageTag != "" {
-			t.Errorf("latest 不该留固定版本，实际 %+v", out.Targets[0])
+		if out.Targets[0].ImageTag != "9.9.9" {
+			t.Errorf("指定版本应保留，实际 %+v", out.Targets[0])
 		}
 	})
 

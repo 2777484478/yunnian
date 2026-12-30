@@ -80,6 +80,10 @@ type ScheduleService struct {
 	ci *CIService
 	cd *CDService
 
+	// registryTags 可替换的 Harbor 标签查询（单测注入用）。
+	// 线上为 nil，走 cd.ListRegistryTags。
+	registryTags func(ctx context.Context, projectKey string, limit int) (*RegistryTagsDTO, error)
+
 	// tickMu 保证两次扫描不重叠。
 	// 执行本身是异步的（goroutine），这里只保护"扫描 + 判定 + 推进 next_run_at"。
 	tickMu sync.Mutex
@@ -784,43 +788,62 @@ func (s *ScheduleService) buildDeployInput(ctx context.Context, t *model.Schedul
 		in.Remark += "（" + triggerNote + "）"
 	}
 
-	switch strings.TrimSpace(t.ImageSource) {
-	case "latest":
-		// "每次取最新" = 该项目在平台上**最新一次成功构建**。
-		//
-		// 刻意不走镜像仓库：与批量发布的口径一致（2026-10-27 拍板），
-		// 而且平台构建记录是"我们自己造出来的产物"，可追溯；
-		// 仓库里可能有别人手工推的 tag，拿它发版等于把一个来历不明的版本推到线上。
-		var rec model.ImageRecord
-		err := s.db(ctx).Where("project_key = ?", tg.ProjectKey).Order("id DESC").First(&rec).Error
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return in, errs.Invalid(fmt.Sprintf(
-					"项目 %s 在平台上还没有任何构建记录，「每次取最新」发不出去。请先构建一次，或把任务改成指定版本",
-					tg.ProjectKey))
-			}
-			return in, errs.Internalf(err, "查询最新构建记录失败")
-		}
-		in.ImageSource = "platform"
-		in.ImageRecordID = strconv.FormatUint(rec.ID, 10)
-		in.Remark += "（取最新构建 " + rec.Tag + "）"
-	default: // fixed
+	// 新语义（2026-12-30 用户要求）：
+	//   · 每个目标可以单独填一个版本号（Harbor 仓库标签）；填了就每次按这个版本发
+	//   · 没填版本号 = 每次执行时从 Harbor 取该项目仓库的**最新标签**
+	//   · 旧任务兼容：fixed 且只有 ImageRecordID 的（平台构建记录），继续走平台路径
+	if tag := strings.TrimSpace(tg.ImageTag); tag != "" {
+		in.ImageSource = "registry"
+		in.RegistryTag = tag
+		in.Remark += "（指定版本 " + tag + "）"
+		return in, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(t.ImageSource), "fixed") {
 		if id := strings.TrimSpace(tg.ImageRecordID); id != "" {
 			in.ImageSource = "platform"
 			in.ImageRecordID = id
-			if tg.ImageTag != "" {
-				in.Remark += "（" + tg.ImageTag + "）"
-			}
-		} else if tag := strings.TrimSpace(tg.ImageTag); tag != "" {
-			in.ImageSource = "registry"
-			in.RegistryTag = tag
-			in.Remark += "（仓库标签 " + tag + "）"
-		} else {
-			return in, errs.Invalid(fmt.Sprintf(
-				"项目 %s 没有指定版本：给它选一个具体版本，或把整个任务改成「每次取最新」", tg.ProjectKey))
+			return in, nil
 		}
 	}
+	latest, err := s.latestHarborTag(ctx, tg.ProjectKey)
+	if err != nil {
+		return in, err
+	}
+	in.ImageSource = "registry"
+	in.RegistryTag = latest
+	in.Remark += "（Harbor 最新 " + latest + "）"
 	return in, nil
+}
+
+// latestHarborTag 取该项目在 Harbor 仓库里最新的 tag。
+//
+// 口径与部署向导「仓库标签」一致：ListRegistryTags 返回的顺序即仓库排序
+// （v2 按推送时间倒序 / v1 按构建时间倒序 / 都拿不到时按标签名倒序），第一条即最新。
+func (s *ScheduleService) latestHarborTag(ctx context.Context, projectKey string) (string, error) {
+	var (
+		dto *RegistryTagsDTO
+		err error
+	)
+	if s.registryTags != nil {
+		dto, err = s.registryTags(ctx, projectKey, 1)
+	} else if s.cd != nil {
+		dto, err = s.cd.ListRegistryTags(ctx, projectKey, 1)
+	} else {
+		return "", errs.Internalf(nil, "定时任务未装配镜像仓库服务")
+	}
+	if err != nil {
+		return "", err
+	}
+	if dto == nil {
+		return "", errs.StateConflict(fmt.Sprintf("项目 %s 取不到 Harbor 最新镜像", projectKey))
+	}
+	if dto.Unavailable != "" {
+		return "", errs.StateConflict(fmt.Sprintf("项目 %s 取不到 Harbor 最新镜像：%s", projectKey, dto.Unavailable))
+	}
+	if len(dto.Tags) == 0 {
+		return "", errs.StateConflict(fmt.Sprintf("项目 %s 的 Harbor 仓库里还没有任何镜像标签", projectKey))
+	}
+	return dto.Tags[0].Tag, nil
 }
 
 // stillRunning 上次建的单是不是还在跑。
@@ -998,21 +1021,16 @@ func (s *ScheduleService) normalize(ctx context.Context, in ScheduleInput, c Cal
 			return out, errs.NotFoundf("环境 %s 不存在", out.EnvKey)
 		}
 		if out.ImageSource == "" {
-			out.ImageSource = "fixed"
+			out.ImageSource = "latest"
 		}
 		for i := range out.Targets {
 			tg := &out.Targets[i]
 			// 部署不用分支（分支是构建的输入）
 			tg.Branch, tg.BranchParam = "", ""
-			if out.ImageSource == "fixed" {
-				if tg.ImageTag == "" && tg.ImageRecordID == "" {
-					return out, errs.Invalid(fmt.Sprintf(
-						"项目 %s 还没选要发的版本：给它选一个具体版本，"+
-							"或把整个任务改成「每次取最新」", tg.ProjectKey))
-				}
-			} else {
-				// latest：目标上的固定版本一律清掉，避免"看着写了固定版本、实际发的是最新"
-				tg.ImageTag, tg.ImageRecordID = "", ""
+			// 每个目标可单独指定版本号（ImageTag）；留空 = 每次执行时从 Harbor 取最新。
+			// 若指定了 ImageTag，清掉旧的 ImageRecordID，避免两个版本来源并存。
+			if tg.ImageTag != "" {
+				tg.ImageRecordID = ""
 			}
 		}
 		// 权限按环境校验，与手动部署同一口径

@@ -29,7 +29,7 @@ export interface ScheduleTarget {
   branch?: string;
   /** build + Jenkins：分支落到哪个参数名（如 git_branch） */
   branchParam?: string;
-  /** deploy + fixed：平台构建记录里的 tag 或仓库标签 */
+  /** deploy：指定版本号（Harbor 标签）；留空 = 每次执行时取 Harbor 最新 */
   imageTag?: string;
   /** deploy + fixed：平台构建记录 id */
   imageRecordId?: string;
@@ -54,7 +54,7 @@ export interface ScheduleTask {
   /** build：Jenkins 参数 / 平台构建参数 */
   buildParams?: Record<string, string>;
 
-  /** deploy：fixed = 每次都发同一个版本；latest = 每次取最新构建 */
+  /** deploy：兼容字段（旧版 fixed/latest）；新版按每个目标的 imageTag 判断：空=Harbor 最新，非空=指定版本 */
   imageSource: ScheduleImageSource | '';
   /** deploy：具体版本（平台 tag 或仓库标签） */
   imageTag: string;
