@@ -463,8 +463,9 @@ func (c *HarborCore) SearchRepos(ctx context.Context, keyword string) ([]HarborR
 //
 // v2：/api/v2.0/projects —— 标准列表接口，服务端分页、X-Total-Count 给总数。
 // v1：没有对应的列表接口，只能从 search 的仓库全名里把 project 段抽出来去重。
-//     这是**推断**而非查询，但 v1 上确实没有更权威的来源；抽不出来就返回空，
-//     让调用方退回默认值，不编一个不存在的项目名。
+//
+//	这是**推断**而非查询，但 v1 上确实没有更权威的来源；抽不出来就返回空，
+//	让调用方退回默认值，不编一个不存在的项目名。
 func (c *HarborCore) ListProjects(ctx context.Context) ([]string, error) {
 	if _, _, err := c.detect(ctx); err != nil {
 		return nil, err
@@ -712,9 +713,45 @@ func (c *HarborCore) listTagsV1(ctx context.Context, project, repo string, page,
 	if err != nil {
 		return nil, 0, err
 	}
+	// ⚠️ detail=1 会逐个取每个 tag 的 manifest；只要仓库里有一个 tag 的 manifest 取不到
+	// （Harbor v1 会回 404 MANIFEST_UNKNOWN），整个 tags?detail=1 就 404。
+	// 此时仓库和其余 tag 都正常（不带 detail 的 tags 接口能返回全部 tag 名），
+	// 不能据此说"仓库不存在" —— 2026-12-30 实测 escloud/esclientservice 就是这种：
+	// docker pull 正常、search 能看到（tags_count=64），detail=1 却 404。
+	if status == http.StatusNotFound {
+		var names []string
+		ns, nerr := c.getJSON(ctx, "/api/repositories/"+project+"/"+repo+"/tags", &names)
+		if nerr != nil {
+			return nil, 0, nerr
+		}
+		switch {
+		case ns == http.StatusNotFound:
+			return nil, 0, fmt.Errorf("Harbor 里没有 %s/%s 这个仓库（HTTP 404）", project, repo)
+		case ns == http.StatusUnauthorized || ns == http.StatusForbidden:
+			return nil, 0, fmt.Errorf("读取 %s/%s 的 tag 被拒绝（HTTP %d）：检查账号权限", project, repo, ns)
+		case ns >= 400:
+			return nil, 0, fmt.Errorf("读取 %s/%s 的 tag 失败：HTTP %d", project, repo, ns)
+		}
+		out := make([]HarborTag, 0, len(names))
+		for _, n := range names {
+			if n = strings.TrimSpace(n); n != "" {
+				out = append(out, HarborTag{Name: n})
+			}
+		}
+		// 没有 manifest → 没有构建时间；sortTagsByTime 会退回按 tag 名倒序
+		sortTagsByTime(out)
+		total := len(out)
+		start := (page - 1) * pageSize
+		if start >= total {
+			return []HarborTag{}, total, nil
+		}
+		end := start + pageSize
+		if end > total {
+			end = total
+		}
+		return out[start:end], total, nil
+	}
 	switch {
-	case status == http.StatusNotFound:
-		return nil, 0, fmt.Errorf("Harbor 里没有 %s/%s 这个仓库（HTTP 404）", project, repo)
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return nil, 0, fmt.Errorf("读取 %s/%s 的 tag 被拒绝（HTTP %d）：检查账号权限", project, repo, status)
 	case status >= 400:

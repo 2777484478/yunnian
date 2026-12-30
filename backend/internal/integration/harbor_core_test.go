@@ -406,3 +406,39 @@ func tagNames(tags []HarborTag) []string {
 	}
 	return out
 }
+
+// TestHarborCoreV1_ListTagsDetail404FallsBackToTagNames 盯的是真实踩过的坑：
+// Harbor v1 的 tags?detail=1 只要有一个 tag 的 manifest 取不到就会整个 404
+// （MANIFEST_UNKNOWN），但仓库和 tag 列表本身是好的；不能把它当成"仓库不存在"。
+func TestHarborCoreV1_ListTagsDetail404FallsBackToTagNames(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v2.0/systeminfo", func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/api/systeminfo", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{"harbor_version": "v1.1.2", "auth_mode": "db_auth"})
+	})
+	mux.HandleFunc("/api/repositories/escloud/esclientservice/tags", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("detail") == "1" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}`))
+			return
+		}
+		writeJSON(t, w, []string{"1.2.0.1012", "1.2.0.1081", "1.2.0.1000"})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := harborCoreForTest(t, srv.URL)
+	tags, total, err := c.ListTags(context.Background(), "escloud", "esclientservice", 1, 2)
+	if err != nil {
+		t.Fatalf("detail=1 404 时应回退到不带 detail 的 tag 列表，不应报错：%v", err)
+	}
+	if total != 3 || len(tags) != 2 {
+		t.Fatalf("total 应为 3、第一页 2 条，实际 total=%d len=%d", total, len(tags))
+	}
+	if tags[0].Name != "1.2.0.1081" || tags[1].Name != "1.2.0.1012" {
+		t.Errorf("无时间时应按 tag 名倒序，实际 %v", tagNames(tags))
+	}
+}
