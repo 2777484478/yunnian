@@ -71,6 +71,23 @@ var scheduleCronParser = cron.NewParser(
 	cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow,
 )
 
+// parseScheduleRunAt 解析一次性任务执行时间。支持前端 DatePicker 的本地时间格式与 RFC3339。
+func parseScheduleRunAt(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("执行时间为空")
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("无法解析执行时间 %q", s)
+}
+
 // ScheduleService 定时任务。
 //
 // 需要同时持有 CI / CD 两个服务：它自己不做构建和部署，只负责"调用它们"。
@@ -100,7 +117,9 @@ type ScheduleDTO struct {
 	ProjectKey string `json:"projectKey"`
 	EnvKey     string `json:"envKey"`
 	Cron       string `json:"cron"`
-	Enabled    bool   `json:"enabled"`
+	/** RunAt 一次性任务执行时间；nil 表示这是周期任务 */
+	RunAt   *time.Time `json:"runAt"`
+	Enabled bool       `json:"enabled"`
 
 	// Targets 目标清单（至少 1 条）。旧数据无此字段时由镜像列还原。
 	Targets []model.ScheduleTarget `json:"targets"`
@@ -139,7 +158,11 @@ type ScheduleInput struct {
 
 	ProjectKey string `json:"projectKey" binding:"max=64"`
 	EnvKey     string `json:"envKey" binding:"max=64"`
-	Cron       string `json:"cron" binding:"required,max=64"`
+	Cron       string `json:"cron" binding:"max=64"`
+	// RunAt 一次性任务执行时间（"2026-12-30 18:00" 或 RFC3339）。传了即一次性任务，Cron 忽略。
+	RunAt string `json:"runAt" binding:"max=64"`
+	// RunAtTime normalize 解析后的时间（内部使用）
+	RunAtTime *time.Time `json:"-"`
 	// Enabled 指针：不传 = 新建默认启用，编辑时不动。
 	Enabled *bool `json:"enabled"`
 
@@ -224,6 +247,7 @@ func (s *ScheduleService) CreateSchedule(ctx context.Context, in ScheduleInput, 
 		ImageRecordID: first.ImageRecordID,
 		EnvKey:        norm.EnvKey,
 		Cron:          norm.Cron,
+		RunAt:         norm.RunAtTime,
 		// 新建默认启用（用户点了"创建"就是要它跑起来）
 		Enabled:     true,
 		BuildParams: encodeScheduleParams(norm.BuildParams),
@@ -237,7 +261,14 @@ func (s *ScheduleService) CreateSchedule(ctx context.Context, in ScheduleInput, 
 		t.Enabled = *norm.Enabled
 	}
 	if t.Enabled {
-		t.NextRunAt = nextRunAfter(t.Cron, now())
+		if t.RunAt != nil {
+			if !t.RunAt.After(now()) {
+				return nil, errs.Invalid("一次性执行时间必须晚于当前时间")
+			}
+			t.NextRunAt = t.RunAt
+		} else {
+			t.NextRunAt = nextRunAfter(t.Cron, now())
+		}
 	}
 	if err := s.db(ctx).Create(t).Error; err != nil {
 		return nil, errs.Internalf(err, "创建定时任务失败")
@@ -276,6 +307,7 @@ func (s *ScheduleService) UpdateSchedule(ctx context.Context, id uint64, in Sche
 		"image_record_id": first.ImageRecordID,
 		"env_key":         norm.EnvKey,
 		"cron":            norm.Cron,
+		"run_at":          norm.RunAtTime,
 		"build_params":    encodeScheduleParams(norm.BuildParams),
 		"image_source":    norm.ImageSource,
 		"replicas":        norm.Replicas,
@@ -285,12 +317,26 @@ func (s *ScheduleService) UpdateSchedule(ctx context.Context, id uint64, in Sche
 	enabled := norm.Enabled == nil || *norm.Enabled
 	updates["enabled"] = enabled
 	if enabled {
-		// 表达式没变、且原来就是启用的 → 保留原 next_run_at（否则每改一次备注
-		// 就把"下次执行"往后推，用户会以为任务没生效）。
-		if old.Enabled && old.Cron == norm.Cron && old.NextRunAt != nil && old.NextRunAt.After(now()) {
-			updates["next_run_at"] = old.NextRunAt
+		at := now()
+		if norm.RunAtTime != nil {
+			if !norm.RunAtTime.After(at) {
+				return nil, errs.Invalid("一次性执行时间必须晚于当前时间")
+			}
+			// 同样的执行时间且原来就是启用状态 → 保留原 next_run_at（改备注不推迟时间）
+			sameSchedule := old.RunAt != nil && old.RunAt.Equal(*norm.RunAtTime)
+			if old.Enabled && sameSchedule && old.NextRunAt != nil && old.NextRunAt.After(at) {
+				updates["next_run_at"] = old.NextRunAt
+			} else {
+				updates["next_run_at"] = norm.RunAtTime
+			}
 		} else {
-			updates["next_run_at"] = nextRunAfter(norm.Cron, now())
+			// 表达式没变（且原来也是周期任务）、且原来就是启用的 → 保留原 next_run_at
+			sameSchedule := old.RunAt == nil && old.Cron == norm.Cron
+			if old.Enabled && sameSchedule && old.NextRunAt != nil && old.NextRunAt.After(at) {
+				updates["next_run_at"] = old.NextRunAt
+			} else {
+				updates["next_run_at"] = nextRunAfter(norm.Cron, at)
+			}
 		}
 	} else {
 		updates["next_run_at"] = nil
@@ -329,7 +375,14 @@ func (s *ScheduleService) SetScheduleEnabled(ctx context.Context, id uint64, ena
 	}
 	updates := map[string]any{"enabled": enabled, "updated_by": c.UserID()}
 	if enabled {
-		updates["next_run_at"] = nextRunAfter(t.Cron, now())
+		if t.RunAt != nil {
+			if !t.RunAt.After(now()) {
+				return nil, errs.Invalid("一次性任务的执行时间已过，请先编辑并修改执行时间")
+			}
+			updates["next_run_at"] = t.RunAt
+		} else {
+			updates["next_run_at"] = nextRunAfter(t.Cron, now())
+		}
 	} else {
 		updates["next_run_at"] = nil
 	}
@@ -417,6 +470,28 @@ func (s *ScheduleService) catchUpOnBoot(ctx context.Context) {
 	at := now()
 	for i := range tasks {
 		t := &tasks[i]
+		if t.RunAt != nil {
+			// 一次性任务：没有"下一次"可推进
+			if t.NextRunAt == nil {
+				// 已执行过 / 异常残留：一次性任务不再重复执行，直接停用
+				s.db(ctx).Model(&model.ScheduleTask{}).Where("id = ?", t.ID).
+					Updates(map[string]any{"enabled": false, "next_run_at": nil})
+				continue
+			}
+			if t.NextRunAt.After(at) || at.Sub(*t.NextRunAt) <= scheduleGrace {
+				continue // 未到点 / 在宽限窗口内，交给 tick
+			}
+			s.log("schedule").Info("一次性定时任务错过执行（不补跑）",
+				"task", t.ID, "name", t.Name, "runAt", t.RunAt)
+			s.db(ctx).Model(&model.ScheduleTask{}).Where("id = ?", t.ID).Updates(map[string]any{
+				"enabled":      false,
+				"next_run_at":  nil,
+				"last_status":  "missed",
+				"last_error":   fmt.Sprintf("服务在 %s 时未运行，错过一次性任务（按配置不补跑）", t.RunAt.Format("01-02 15:04")),
+				"missed_count": gorm.Expr("missed_count + ?", 1),
+			})
+			continue
+		}
 		if t.NextRunAt == nil {
 			// 历史数据 / 刚被启用但没算过：补算
 			s.db(ctx).Model(&model.ScheduleTask{}).Where("id = ?", t.ID).
@@ -490,6 +565,56 @@ func (s *ScheduleService) tick(ctx context.Context) {
 	for i := range tasks {
 		t := &tasks[i]
 		dueAt := *t.NextRunAt
+
+		// ---------- 一次性任务 ----------
+		if t.RunAt != nil {
+			if at.Sub(dueAt) > scheduleGrace {
+				// 宽限窗口外：一次性任务不补跑，直接停用
+				_ = s.db(ctx).Model(&model.ScheduleTask{}).Where("id = ?", t.ID).Updates(map[string]any{
+					"enabled":      false,
+					"next_run_at":  nil,
+					"last_status":  "missed",
+					"last_error":   fmt.Sprintf("错过 %s 的一次性执行（服务当时未运行，不补跑）", dueAt.Format("01-02 15:04")),
+					"missed_count": gorm.Expr("missed_count + ?", 1),
+				})
+				continue
+			}
+			// 到点：清空 next_run_at 防止重复扫描；执行完成后自动停用
+			_ = s.db(ctx).Model(&model.ScheduleTask{}).Where("id = ?", t.ID).Updates(map[string]any{
+				"next_run_at": nil,
+				"last_status": "running",
+				"last_error":  "",
+			})
+			taskID := t.ID
+			go func() {
+				ectx, cancel := context.WithTimeout(context.Background(), scheduleExecTimeout)
+				defer cancel()
+				var row model.ScheduleTask
+				if err := s.db(ectx).First(&row, taskID).Error; err != nil {
+					return
+				}
+				// 一次性任务无论成功 / 失败 / 跳过，用掉这次机会就停用。
+				// 用独立 ctx 收尾：execute 可能把 ectx 跑到超时，拿已取消的 ctx 写库会静默失败。
+				defer func() {
+					dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer dcancel()
+					s.db(dctx).Model(&model.ScheduleTask{}).Where("id = ?", taskID).
+						Updates(map[string]any{"enabled": false, "next_run_at": nil})
+				}()
+				if !row.Enabled {
+					s.finishTask(ectx, taskID, "skipped", "", 0, 0, nil, "已被停用，本次不执行")
+					return
+				}
+				if busy, reason := s.stillRunning(ectx, &row); busy {
+					s.finishTask(ectx, taskID, "skipped", "", 0, 0, nil, reason)
+					return
+				}
+				_ = s.execute(ectx, &row, "")
+			}()
+			continue
+		}
+
+		// ---------- 周期任务 ----------
 		dec := decideDue(t.Cron, dueAt, at)
 
 		// 先把下次时间推进到未来 —— 无论这次跑不跑。
@@ -938,15 +1063,30 @@ func (s *ScheduleService) normalize(ctx context.Context, in ScheduleInput, c Cal
 	out.TaskType = strings.TrimSpace(in.TaskType)
 	out.EnvKey = strings.TrimSpace(in.EnvKey)
 	out.Cron = strings.TrimSpace(in.Cron)
+	out.RunAt = strings.TrimSpace(in.RunAt)
+	out.RunAtTime = nil
 	out.ImageSource = strings.TrimSpace(in.ImageSource)
 	out.Remark = strings.TrimSpace(in.Remark)
 
 	if out.Name == "" {
 		return out, errs.Invalid("任务名不能为空（它是构建/部署记录上显示的操作人名字）")
 	}
-	if _, err := scheduleCronParser.Parse(out.Cron); err != nil {
-		return out, errs.Invalidf("cron 表达式不合法：%v。格式是「分 时 日 月 周」，"+
-			"例如 0 2 * * * 表示每天 02:00", err)
+	if out.RunAt != "" {
+		// 一次性任务：精确日期时间，执行一次后自动停用
+		rt, err := parseScheduleRunAt(out.RunAt)
+		if err != nil {
+			return out, errs.Invalidf("执行时间格式不正确：%q（示例：2026-12-30 18:00）", out.RunAt)
+		}
+		out.RunAtTime = &rt
+		out.Cron = ""
+	} else {
+		if out.Cron == "" {
+			return out, errs.Invalid("请填写 cron 表达式；如果只执行一次，请选择「一次执行」并填写日期时间")
+		}
+		if _, err := scheduleCronParser.Parse(out.Cron); err != nil {
+			return out, errs.Invalidf("cron 表达式不合法：%v。格式是「分 时 日 月 周」，"+
+				"例如 0 2 * * * 表示每天 02:00", err)
+		}
 	}
 
 	// 巡检任务与 build/deploy 完全不同：它是**环境级**动作，没有"项目目标"这一层，
@@ -1161,6 +1301,7 @@ func scheduleDTO(t *model.ScheduleTask) ScheduleDTO {
 		ProjectKey:    t.ProjectKey,
 		EnvKey:        t.EnvKey,
 		Cron:          t.Cron,
+		RunAt:         t.RunAt,
 		Enabled:       t.Enabled,
 		Branch:        t.Branch,
 		BuildParams:   decodeScheduleParams(t.BuildParams),

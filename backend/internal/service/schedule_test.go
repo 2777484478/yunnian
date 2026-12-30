@@ -780,3 +780,62 @@ func TestNormalizeInspect(t *testing.T) {
 		}
 	})
 }
+
+// TestOnceScheduleNormalize 一次性任务：精确日期时间，不依赖 cron。
+func TestOnceScheduleNormalize(t *testing.T) {
+	db := newTestDB(t)
+	s := &ScheduleService{base: &base{deps: Deps{DB: db}}}
+	ctx := context.Background()
+	if err := db.Create(&model.Project{ProjectKey: "demo", Name: "演示", Type: "backend"}).Error; err != nil {
+		t.Fatalf("造项目失败：%v", err)
+	}
+	caller := Caller{User: &auth.CurrentUser{ID: 1, Name: "管理员", Permissions: []string{"*"}}}
+
+	t.Run("指定 2026-12-30 18:00 → 解析为 RunAtTime 且清空 cron", func(t *testing.T) {
+		out, err := s.normalize(ctx, ScheduleInput{
+			Name: "今晚发布", TaskType: "build", ProjectKey: "demo", Branch: "master",
+			Cron: "0 2 * * *", RunAt: "2026-12-30 18:00",
+		}, caller)
+		if err != nil {
+			t.Fatalf("不该报错：%v", userMessage(err))
+		}
+		if out.RunAtTime == nil || out.RunAtTime.Format("2006-01-02 15:04") != "2026-12-30 18:00" {
+			t.Errorf("RunAtTime 解析不对：%+v", out.RunAtTime)
+		}
+		if out.Cron != "" {
+			t.Errorf("一次性任务不该保留 cron，实际 %q", out.Cron)
+		}
+	})
+
+	t.Run("RFC3339 也支持", func(t *testing.T) {
+		out, err := s.normalize(ctx, ScheduleInput{
+			Name: "今晚发布", TaskType: "build", ProjectKey: "demo", Branch: "master",
+			RunAt: "2026-12-30T18:00:00+08:00",
+		}, caller)
+		if err != nil {
+			t.Fatalf("不该报错：%v", userMessage(err))
+		}
+		if out.RunAtTime == nil || out.RunAtTime.Format("2006-01-02 15:04") != "2026-12-30 18:00" {
+			t.Errorf("RFC3339 解析不对：%+v", out.RunAtTime)
+		}
+	})
+
+	t.Run("时间格式不对 → 明确报错", func(t *testing.T) {
+		_, err := s.normalize(ctx, ScheduleInput{
+			Name: "今晚发布", TaskType: "build", ProjectKey: "demo", Branch: "master",
+			RunAt: "明天下午",
+		}, caller)
+		if err == nil || !strings.Contains(userMessage(err), "执行时间格式不正确") {
+			t.Fatalf("应提示执行时间格式不正确，实际：%v", err)
+		}
+	})
+
+	t.Run("既没有 cron 也没有 runAt → 报错", func(t *testing.T) {
+		_, err := s.normalize(ctx, ScheduleInput{
+			Name: "今晚发布", TaskType: "build", ProjectKey: "demo", Branch: "master",
+		}, caller)
+		if err == nil || !strings.Contains(userMessage(err), "请填写 cron 表达式") {
+			t.Fatalf("应提示填写 cron 或选择一次执行，实际：%v", err)
+		}
+	})
+}

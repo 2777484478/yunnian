@@ -45,8 +45,10 @@ export interface ScheduleTask {
   projectKey: string;
   /** 只有 deploy 任务有值 */
   envKey: string;
-  /** 标准 5 字段 cron（分 时 日 月 周） */
+  /** 标准 5 字段 cron（分 时 日 月 周）；一次性任务为空串 */
   cron: string;
+  /** 一次性任务的执行时间（RFC3339）；为空/undefined 表示周期任务 */
+  runAt?: string | null;
   enabled: boolean;
 
   /** build：第一个目标的分支（镜像列） */
@@ -87,7 +89,10 @@ export interface ScheduleInput {
   /** 目标清单（批量）。旧接口仍接受 projectKey 单目标写法，此处一律用 targets */
   targets: ScheduleTarget[];
   envKey?: string;
-  cron: string;
+  /** 周期任务的 cron（一次性任务不传） */
+  cron?: string;
+  /** 一次性任务的执行时间（YYYY-MM-DD HH:mm:ss）；传了即一次性任务 */
+  runAt?: string;
   enabled?: boolean;
   buildParams?: Record<string, string>;
   imageSource?: ScheduleImageSource;

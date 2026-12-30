@@ -68,8 +68,12 @@ type ScheduleTask struct {
 	// 存表达式而不是"每天几点"这类结构化字段：表达式能表达的更多，
 	// 而结构化字段一加就收不住（每 N 小时 / 工作日 / 每月 1 号 …）。
 	// 界面上给常用预设 + "下次几次执行时间"预览，用户不必会写 cron。
-	Cron    string `gorm:"size:64;not null" json:"cron"`
-	Enabled bool   `gorm:"not null;default:true;index:idx_schedule_enabled" json:"enabled"`
+	// Cron 周期任务的 5 字段表达式，例如 `0 2 * * *`。一次性任务为空。
+	Cron string `gorm:"size:64;not null" json:"cron"`
+	// RunAt 一次性任务的执行时间（非空 = 一次性任务，此时 Cron 为空；
+	// 到点执行一次后自动停用，不会重复执行）。
+	RunAt   *time.Time `gorm:"column:run_at;index:idx_schedule_run_at" json:"runAt,omitempty"`
+	Enabled bool       `gorm:"not null;default:true;index:idx_schedule_enabled" json:"enabled"`
 
 	// ---- build 专用 ----
 	// Branch 第一个目标的构建分支（镜像列，见 Targets）。空 = 用项目默认分支。

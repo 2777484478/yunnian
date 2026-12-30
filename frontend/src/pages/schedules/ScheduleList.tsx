@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import dayjs from 'dayjs';
+import type { Dayjs } from 'dayjs';
 import {
   Alert,
   App as AntApp,
   Button,
+  DatePicker,
   Form,
   Input,
   Modal,
@@ -130,6 +133,18 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
   { label: '每小时', cron: '0 * * * *' },
   { label: '每 30 分钟', cron: '*/30 * * * *' },
 ];
+
+/** 一次性任务的时间快捷值：今天的 18:00 / 明天的 18:00。 */
+const todayAt = (hour: number, minute: number): Dayjs =>
+  dayjs().hour(hour).minute(minute).second(0).millisecond(0);
+const tomorrowAt = (hour: number, minute: number): Dayjs =>
+  dayjs().add(1, 'day').hour(hour).minute(minute).second(0).millisecond(0);
+
+/** 新建一次性任务时的默认时间：今天 18:00（已过点则明天 18:00）。 */
+const defaultOnceRunAt = (): Dayjs => {
+  const t = todayAt(18, 0);
+  return t.isAfter(dayjs()) ? t : tomorrowAt(18, 0);
+};
 
 /** 上次执行结果 → 标签。 */
 function LastStatusTag({ task }: { task: ScheduleTask }) {
@@ -528,6 +543,8 @@ const ScheduleList: React.FC = () => {
   const [name, setName] = useState('');
   const [kind, setKind] = useState<ScheduleTaskType>('build');
   const [envKey, setEnvKey] = useState('');
+  const [runMode, setRunMode] = useState<'once' | 'cron'>('once');
+  const [runAt, setRunAt] = useState<Dayjs | null>(null);
   const [cron, setCron] = useState('0 2 * * *');
   const [targets, setTargets] = useState<TargetRowState[]>([]);
   const [remark, setRemark] = useState('');
@@ -544,7 +561,7 @@ const ScheduleList: React.FC = () => {
   }, [projects]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || runMode !== 'cron') return;
     if (previewTimer.current) window.clearTimeout(previewTimer.current);
     previewTimer.current = window.setTimeout(() => {
       void scheduleApi
@@ -555,13 +572,15 @@ const ScheduleList: React.FC = () => {
     return () => {
       if (previewTimer.current) window.clearTimeout(previewTimer.current);
     };
-  }, [cron, open]);
+  }, [cron, open, runMode]);
 
   const openNew = () => {
     setEditing(null);
     setName('');
     setKind('build');
     setEnvKey('');
+    setRunMode('once');
+    setRunAt(defaultOnceRunAt());
     setCron('0 2 * * *');
     setTargets([]);
     setRemark('');
@@ -575,7 +594,9 @@ const ScheduleList: React.FC = () => {
     setName(t.name);
     setKind(t.taskType);
     setEnvKey(t.envKey);
-    setCron(t.cron);
+    setCron(t.cron || '0 2 * * *');
+    setRunMode(t.runAt ? 'once' : 'cron');
+    setRunAt(t.runAt ? dayjs(t.runAt) : null);
     // 目标：优先用 targets 列；旧数据（后端已按镜像列还原）也走这里
     const list = t.targets?.length
       ? t.targets
@@ -621,7 +642,16 @@ const ScheduleList: React.FC = () => {
       message.warning(kind === 'deploy' ? '定时部署必须选择环境' : '定时巡检必须选择环境');
       return;
     }
-    if (!cron.trim()) {
+    if (runMode === 'once') {
+      if (!runAt) {
+        message.warning('请选择执行日期和时间');
+        return;
+      }
+      if (!runAt.isAfter(dayjs())) {
+        message.warning('执行时间必须晚于当前时间');
+        return;
+      }
+    } else if (!cron.trim()) {
       message.warning('请填 cron 表达式');
       return;
     }
@@ -642,7 +672,8 @@ const ScheduleList: React.FC = () => {
     const body: ScheduleInput = {
       name: name.trim(),
       taskType: kind,
-      cron: cron.trim(),
+      cron: runMode === 'cron' ? cron.trim() : '',
+      runAt: runMode === 'once' && runAt ? runAt.format('YYYY-MM-DD HH:mm:ss') : '',
       enabled,
       remark: remark.trim(),
       targets: targets.map((r) => {
@@ -819,8 +850,18 @@ const ScheduleList: React.FC = () => {
     {
       title: '计划',
       dataIndex: 'cron',
-      width: 180,
-      render: (v: string) => {
+      width: 200,
+      render: (v: string, r: ScheduleTask) => {
+        if (r.runAt) {
+          return (
+            <Space size={4} direction="vertical" style={{ lineHeight: 1.4 }}>
+              <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                仅一次
+              </Tag>
+              <span>{fmt(r.runAt).slice(0, 16)}</span>
+            </Space>
+          );
+        }
         const human = describeCron(v);
         return (
           <Space size={4} direction="vertical" style={{ lineHeight: 1.4 }}>
@@ -1136,22 +1177,73 @@ const ScheduleList: React.FC = () => {
           )}
 
           <Form.Item label="什么时候跑" required style={{ marginBottom: 8 }}>
-            <Space size={8} wrap style={{ marginBottom: 8 }}>
-              {CRON_PRESETS.map((p) => (
-                <Button key={p.cron} size="small" onClick={() => setCron(p.cron)}>
-                  {p.label}
-                </Button>
-              ))}
-            </Space>
-            <Input
-              value={cron}
-              onChange={(e) => setCron(e.target.value)}
-              className="yn-mono"
-              placeholder="分 时 日 月 周，例如 0 2 * * *"
+            <Segmented
+              value={runMode}
+              onChange={(v) => setRunMode(v as 'once' | 'cron')}
+              options={[
+                { label: '一次执行', value: 'once' },
+                { label: '周期执行（cron）', value: 'cron' },
+              ]}
+              style={{ marginBottom: 10 }}
             />
+            {runMode === 'once' ? (
+              <>
+                <Space size={8} wrap style={{ marginBottom: 8 }}>
+                  <Button size="small" onClick={() => setRunAt(todayAt(18, 0))}>
+                    今天 18:00
+                  </Button>
+                  <Button size="small" onClick={() => setRunAt(tomorrowAt(18, 0))}>
+                    明天 18:00
+                  </Button>
+                </Space>
+                <DatePicker
+                  showTime={{ format: 'HH:mm' }}
+                  format="YYYY-MM-DD HH:mm"
+                  value={runAt}
+                  onChange={(v) => setRunAt(v)}
+                  placeholder="选择执行日期与时间"
+                  style={{ width: '100%' }}
+                />
+                <Text type="secondary" style={{ display: 'block', marginTop: 6, fontSize: 12 }}>
+                  只执行一次，执行后任务自动停用；例如「今天 18:00」「明天 18:00」可直接点快捷按钮。
+                </Text>
+              </>
+            ) : (
+              <>
+                <Space size={8} wrap style={{ marginBottom: 8 }}>
+                  {CRON_PRESETS.map((p) => (
+                    <Button key={p.cron} size="small" onClick={() => setCron(p.cron)}>
+                      {p.label}
+                    </Button>
+                  ))}
+                </Space>
+                <Input
+                  value={cron}
+                  onChange={(e) => setCron(e.target.value)}
+                  className="yn-mono"
+                  placeholder="分 时 日 月 周，例如 0 2 * * *"
+                />
+              </>
+            )}
           </Form.Item>
           <div style={{ marginBottom: 14, minHeight: 42 }}>
-            {preview?.valid ? (
+            {runMode === 'once' ? (
+              runAt ? (
+                <Space size={6} wrap>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    将于
+                  </Text>
+                  <Tag>{runAt.format('YYYY-MM-DD HH:mm')}</Tag>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    执行一次，执行后自动停用
+                  </Text>
+                </Space>
+              ) : (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  请选择执行日期与时间
+                </Text>
+              )
+            ) : preview?.valid ? (
               <Space size={6} wrap>
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   接下来：
